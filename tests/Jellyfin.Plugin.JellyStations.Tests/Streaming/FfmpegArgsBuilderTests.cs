@@ -55,6 +55,19 @@ public class FfmpegArgsBuilderTests
     private const string Bwdif = "bwdif=mode=send_frame:parity=auto:deint=all";
 
     [Fact]
+    public void ARunWithALength_PadsItsSound_SoAShortAudioTrackLeavesNoHoleBeforeTheNextRun()
+    {
+        var timed = FfmpegArgsBuilder.ForFile(Item(), TimeSpan.Zero, TimeSpan.FromMinutes(22), TimeSpan.Zero, Profile);
+        Assert.Equal("aresample=async=1:first_pts=0,apad", timed[timed.IndexOf("-af") + 1]);
+        Assert.Equal("1320", timed[timed.IndexOf("-t") + 1].Split('.')[0]);
+
+        // Without a length apad would never end, so an open-ended run keeps the plain filter.
+        var open = FfmpegArgsBuilder.ForFile(Item(), TimeSpan.Zero, null, TimeSpan.Zero, Profile);
+        Assert.Equal("aresample=async=1:first_pts=0", open[open.IndexOf("-af") + 1]);
+        Assert.DoesNotContain("-t", open);
+    }
+
+    [Fact]
     public void InterlacedSource_IsDeinterlacedBeforeScaling_ByDefault()
     {
         var args = FfmpegArgsBuilder.ForFile(Item(interlaced: true), TimeSpan.Zero, null, TimeSpan.Zero, Profile);

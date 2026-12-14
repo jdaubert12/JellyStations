@@ -137,7 +137,10 @@ public static partial class FfmpegArgsBuilder
             AddGraphStreams(args, p, ComposeFilter(p, hdrTransfer, overlay, logoIndex, upNext, cardIndex, subtitles, subtitleSeek, interlaced, fieldOrder), "v", audioMap);
         }
 
-        Output(args, p, tsOffset);
+        // A run with a set length gets its sound padded with silence to that length: the next run's timestamps follow
+        // on exactly (warm start), so a file whose audio ends before its picture would otherwise leave a hole in the
+        // audio alone, which players close by playing the rest of the channel's sound early.
+        Output(args, p, tsOffset, padAudio: duration is { } d && d > TimeSpan.Zero);
         return args;
     }
 
@@ -827,7 +830,8 @@ public static partial class FfmpegArgsBuilder
         encoder.StartsWith("lib", StringComparison.OrdinalIgnoreCase) || encoder.EndsWith("_vaapi", StringComparison.OrdinalIgnoreCase);
 
     /// <param name="audioFromGraph">True when the audio stream comes out of -filter_complex, which rules out -af.</param>
-    private static void Output(List<string> args, EncodingProfile p, TimeSpan tsOffset, bool audioFromGraph = false)
+    /// <param name="padAudio">True to pad the sound with silence without end (only for a run cut by -t).</param>
+    private static void Output(List<string> args, EncodingProfile p, TimeSpan tsOffset, bool audioFromGraph = false, bool padAudio = false)
     {
         VideoCodec(args, p);
 
@@ -842,7 +846,7 @@ public static partial class FfmpegArgsBuilder
         if (!audioFromGraph)
         {
             args.Add("-af");
-            args.Add("aresample=async=1:first_pts=0");
+            args.Add(padAudio ? "aresample=async=1:first_pts=0,apad" : "aresample=async=1:first_pts=0");
         }
 
         args.Add("-sn");
