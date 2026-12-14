@@ -9,6 +9,14 @@
         "imageUrl":  "",
         "versions":  [
                          {
+                             "version":  "1.41.1.0",
+                             "changelog":  "Fixed: since 1.41.0.0 the sound could run ahead of the picture, by about a second and more after each program change, when a file\u0027s audio ends a little before its video. The sound of every program is now filled out with silence to the program\u0027s length.",
+                             "targetAbi":  "12.0.0.0",
+                             "sourceUrl":  "https://github.com/jdaubert12/JellyStations/releases/download/v1.41.1.0/JellyStations_1.41.1.0.zip",
+                             "checksum":  "b05ef6ee7f69799ae105f197664bc48e",
+                             "timestamp":  "2026-12-14T20:26:12Z"
+                         },
+                         {
                              "version":  "1.41.0.0",
                              "changelog":  "Smoother program changes: the next program, or the next weather segment, now starts encoding 12 seconds before the change and takes over without a gap, so 4K and other demanding programs no longer stutter at the start. Weather channels: the music for each segment is mixed ahead into one track, and segment changes no longer freeze for several seconds, which could leave the music silent until you tuned away and back.",
                              "targetAbi":  "12.0.0.0",
