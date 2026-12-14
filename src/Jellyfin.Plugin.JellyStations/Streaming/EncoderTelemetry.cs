@@ -22,7 +22,10 @@ public sealed class SegmentTelemetry
         Overlay = overlay;
     }
 
-    public DateTime StartedUtc { get; }
+    public DateTime StartedUtc { get; private set; }
+
+    /// <summary>Restarts the clock when a process started ahead of its turn (a warm start) goes on the air.</summary>
+    public void MarkOnAir() => StartedUtc = DateTime.UtcNow;
 
     public string Title { get; }
 

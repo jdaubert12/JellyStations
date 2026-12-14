@@ -36,6 +36,13 @@ public sealed class WeatherSegment
 
     public IReadOnlyList<WeatherAudio> Audio { get; init; } = Array.Empty<WeatherAudio>();
 
+    /// <summary>
+    /// <see cref="Audio"/> already mixed into one file the length of the segment (levelled, faded, padded with
+    /// silence), when the restreamer managed to make one: the segment's ffmpeg then has a single audio input
+    /// instead of joining the pieces itself. Null to join them in the segment's own graph.
+    /// </summary>
+    public string? MixedAudioPath { get; set; }
+
     public IReadOnlyList<WeatherCredit> Credits { get; init; } = Array.Empty<WeatherCredit>();
 
     /// <summary>The font file drawtext uses for the clock and the credit.</summary>

@@ -124,6 +124,54 @@ public class WeatherArgsTests
     }
 
     [Fact]
+    public void PremixedMusic_IsOnePlainAudioInput_WithTheCreditsStillDrawn()
+    {
+        var seg = Segment(music: true);
+        seg.MixedAudioPath = "/tmp/JellyStations/weather-music/mix.flac";
+        var args = FfmpegArgsBuilder.ForWeather(seg, TimeSpan.Zero, Profile());
+        var f = Filter(args);
+
+        Assert.Equal(4, args.Count(a => a == "-i")); // three screens and the mix
+        Assert.Equal("/tmp/JellyStations/weather-music/mix.flac", args[args.LastIndexOf("-i") + 1]);
+        Assert.DoesNotContain("/music/a.mp3", args);
+        Assert.DoesNotContain("concat=", f);
+        Assert.DoesNotContain("[a]", args);
+        Assert.Equal("3:a", args[args.IndexOf("-map", args.IndexOf("[v]")) + 1]);
+        Assert.Contains("-af", args);
+        Assert.Contains("text='Song One – Artist':enable='between(t,0,18)'", f);
+    }
+
+    [Fact]
+    public void Skip_IsAnOutputSeek_AfterTheGraph()
+    {
+        var args = FfmpegArgsBuilder.ForWeather(Segment(music: false), TimeSpan.FromSeconds(100), Profile(), TimeSpan.FromSeconds(4.25));
+        var ss = args.IndexOf("-ss");
+
+        Assert.Equal("4.250", args[ss + 1]);
+        Assert.True(ss > args.IndexOf("-filter_complex"));
+        Assert.True(ss > args.LastIndexOf("-i"));
+        Assert.DoesNotContain("-ss", FfmpegArgsBuilder.ForWeather(Segment(music: false), TimeSpan.Zero, Profile()));
+        Assert.DoesNotContain("-ss", FfmpegArgsBuilder.ForWeather(Segment(music: false), TimeSpan.Zero, Profile(), TimeSpan.FromMilliseconds(20)));
+    }
+
+    [Fact]
+    public void MusicMix_RendersTheSameAudioGraphToFlac()
+    {
+        var seg = Segment(music: true);
+        var args = FfmpegArgsBuilder.ForWeatherMusic(seg, "/tmp/mix.flac");
+
+        Assert.Equal(2, args.Count(a => a == "-i"));
+        var a = args.IndexOf("/music/a.mp3");
+        Assert.Equal(new[] { "-ss", "42.500", "-t", "18.000", "-i" }, args.Skip(a - 5).Take(5));
+        Assert.Equal(FfmpegArgsBuilder.WeatherAudioGraph(seg, 0), args[args.IndexOf("-filter_complex") + 1]);
+        Assert.Equal("[a]", args[args.IndexOf("-map") + 1]);
+        Assert.Equal("flac", args[args.IndexOf("-c:a") + 1]);
+        Assert.Equal("/tmp/mix.flac", args[^1]);
+        Assert.Contains("-y", args);
+        Assert.Throws<ArgumentException>(() => FfmpegArgsBuilder.ForWeatherMusic(Segment(music: false), "/tmp/x.flac"));
+    }
+
+    [Fact]
     public void Music_IsLevelledByItsGain_AndFadedAtTrackBoundaries()
     {
         var seg = Segment(music: true);

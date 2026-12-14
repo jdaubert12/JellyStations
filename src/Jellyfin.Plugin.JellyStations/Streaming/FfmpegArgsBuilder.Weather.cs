@@ -13,11 +13,14 @@ public static partial class FfmpegArgsBuilder
     /// turned into a timed stream inside the graph (loop + setpts + trim, the way the up next card is; a radar
     /// loop comes in as a concat-demuxer list of frames with durations and is filled to the frame rate instead),
     /// the screens are joined with xfade cross-fades at the screen boundaries, and drawtext adds the clock (ffmpeg's
-    /// own time expansion with a per-place offset, so it ticks live) and the music credit. The music pieces are
-    /// seeked and cut at the demuxer and concatenated; silence when there is none. A channel taller than 1080 lines
+    /// own time expansion with a per-place offset, so it ticks live) and the music credit. The music is the
+    /// segment's premixed file (<see cref="ForWeatherMusic"/>) when there is one, otherwise the pieces seeked and cut
+    /// at the demuxer and concatenated in the graph; silence when there is none. A channel taller than 1080 lines
     /// gets the same graph at 1080 lines, scaled up as its last step.
     /// </summary>
-    public static List<string> ForWeather(WeatherSegment seg, TimeSpan tsOffset, EncodingProfile p)
+    /// <param name="skip">How much of the segment's start to leave out (an output seek: the graph runs through it
+    /// as fast as it can, so the clock and every timing in it stay as built).</param>
+    public static List<string> ForWeather(WeatherSegment seg, TimeSpan tsOffset, EncodingProfile p, TimeSpan skip = default)
     {
         if (seg.Slides.Count == 0)
         {
@@ -49,22 +52,17 @@ public static partial class FfmpegArgsBuilder
         }
 
         var audioStart = seg.Slides.Count;
-        var hasMusic = seg.Audio.Count > 0;
-        if (hasMusic)
+        // Music mixed beforehand comes in as one plain input; otherwise the pieces are joined in this graph.
+        var premixed = seg.Audio.Count > 0 && !string.IsNullOrEmpty(seg.MixedAudioPath);
+        var joinMusic = seg.Audio.Count > 0 && !premixed;
+        if (premixed)
         {
-            foreach (var piece in seg.Audio)
-            {
-                if (piece.InPoint > 0.01)
-                {
-                    args.Add("-ss");
-                    args.Add(Sec(TimeSpan.FromSeconds(piece.InPoint)));
-                }
-
-                args.Add("-t");
-                args.Add(Sec(TimeSpan.FromSeconds(piece.Seconds)));
-                args.Add("-i");
-                args.Add(piece.Path);
-            }
+            args.Add("-i");
+            args.Add(seg.MixedAudioPath!);
+        }
+        else if (joinMusic)
+        {
+            AddMusicInputs(args, seg);
         }
         else
         {
@@ -73,15 +71,72 @@ public static partial class FfmpegArgsBuilder
 
         var filter = new StringBuilder();
         filter.Append(WeatherVideoGraph(seg, p));
-        if (hasMusic)
+        if (joinMusic)
         {
             filter.Append(';').Append(WeatherAudioGraph(seg, audioStart));
         }
 
-        AddGraphStreams(args, p, filter.ToString(), "v", hasMusic ? "[a]" : audioStart.ToString(CultureInfo.InvariantCulture) + ":a");
+        AddGraphStreams(args, p, filter.ToString(), "v", joinMusic ? "[a]" : audioStart.ToString(CultureInfo.InvariantCulture) + ":a");
+        if (skip > TimeSpan.FromMilliseconds(40))
+        {
+            args.Add("-ss");
+            args.Add(Sec(skip));
+        }
 
-        Output(args, p, tsOffset, audioFromGraph: hasMusic);
+        Output(args, p, tsOffset, audioFromGraph: joinMusic);
         return args;
+    }
+
+    /// <summary>
+    /// Mixes a segment's music into one FLAC file the length of the segment, as fast as the machine can: the same
+    /// pieces, levelling, fades and padding as <see cref="WeatherAudioGraph"/>, done before the segment goes on the
+    /// air. The segment's own ffmpeg then reads a single audio input rather than switching between music files while
+    /// it is held to real time, where a stalled switch left the rest of the segment silent.
+    /// </summary>
+    public static List<string> ForWeatherMusic(WeatherSegment seg, string outputPath)
+    {
+        if (seg.Audio.Count == 0)
+        {
+            throw new ArgumentException("A weather segment without music has nothing to mix.", nameof(seg));
+        }
+
+        var args = new List<string>();
+        Common(args, "error");
+        args.Add("-y");
+        AddMusicInputs(args, seg);
+        args.Add("-filter_complex");
+        args.Add(WeatherAudioGraph(seg, 0));
+        args.Add("-map");
+        args.Add("[a]");
+        args.Add("-vn");
+        args.Add("-sn");
+        args.Add("-dn");
+        args.Add("-map_metadata");
+        args.Add("-1");
+        args.Add("-c:a");
+        args.Add("flac");
+        args.Add("-f");
+        args.Add("flac");
+        args.Add(outputPath);
+        return args;
+    }
+
+    /// <summary>Each music piece as an input, seeked and cut at the demuxer.</summary>
+    private static void AddMusicInputs(List<string> args, WeatherSegment seg)
+    {
+        foreach (var piece in seg.Audio)
+        {
+            if (piece.InPoint > 0.01)
+            {
+                args.Add("-ss");
+                args.Add(Sec(TimeSpan.FromSeconds(piece.InPoint)));
+            }
+
+            args.Add("-t");
+            args.Add(Sec(TimeSpan.FromSeconds(piece.Seconds)));
+            args.Add("-i");
+            args.Add(piece.Path);
+        }
     }
 
     /// <summary>The video half of the graph, ending in [v].</summary>

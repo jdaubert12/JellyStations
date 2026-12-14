@@ -16,6 +16,30 @@ public sealed class FfmpegRestreamer : IDisposable
     private static readonly TimeSpan MinSegment = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan HardKillGrace = TimeSpan.FromSeconds(2);
 
+    /// <summary>How long before a boundary the next program's ffmpeg is started (see <see cref="PrerollReader"/>).</summary>
+    internal static readonly TimeSpan WarmLead = TimeSpan.FromSeconds(12);
+
+    /// <summary>How much of the next program is read ahead before its turn.</summary>
+    internal static readonly TimeSpan PrerollSpan = TimeSpan.FromSeconds(3);
+
+    /// <summary>The most the read-ahead holds in memory, whatever the bitrate.</summary>
+    internal const long PrerollMaxBytes = 32L * 1024 * 1024;
+
+    /// <summary>A warm start is not used when the stream reaches its boundary this much behind the clock; the cold start then catches up.</summary>
+    private static readonly TimeSpan MaxWarmLate = TimeSpan.FromSeconds(5);
+
+    /// <summary>Nor when the run before it finished this much before the boundary (it ended early).</summary>
+    private static readonly TimeSpan MaxWarmEarly = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long the handover waits for a warm start that is still being set up.</summary>
+    private static readonly TimeSpan WarmSetupWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>The most a weather segment's music mix may take (it normally takes well under a second).</summary>
+    private static readonly TimeSpan MusicMixTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>How far past a boundary the schedule is asked what follows it.</summary>
+    private static readonly TimeSpan BoundaryProbe = TimeSpan.FromMilliseconds(50);
+
     private readonly Guid _stationId;
     private readonly string _stationName;
     private readonly string _ffmpegPath;
@@ -58,6 +82,13 @@ public sealed class FfmpegRestreamer : IDisposable
     private bool _hardwareDecodeSupported = true;
     private bool _tonemapSupported = true;
     private double _tsOffsetFloorSeconds;
+    private Task<WarmStart?>? _warmTask;
+    private bool _musicMixSupported = true;
+    private string? _onAirMixPath;
+    private readonly string _musicMixDir = Path.Combine(Path.GetTempPath(), "JellyStations", "weather-music");
+    private int _consecutiveFailures;
+    private string? _lastFailedProgramId;
+    private string? _unopenedProgramId;
 
     public FfmpegRestreamer(
         Guid stationId,
@@ -198,14 +229,27 @@ public sealed class FfmpegRestreamer : IDisposable
 
     private async Task RunAsync(CancellationToken ct)
     {
-        var consecutiveFailures = 0;
-        string? lastFailedProgramId = null;
-        string? unopenedProgramId = null;
-
         while (!ct.IsCancellationRequested)
         {
             try
             {
+                // The next program, started before the boundary while the last one played, takes over without a gap.
+                var warm = await TakeWarmAsync().ConfigureAwait(false);
+                if (warm is not null)
+                {
+                    CurrentEntry = warm.Entry;
+                    if (warm.Program is not null)
+                    {
+                        await PlayProgramAsync(warm.Program, warm, ct).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await PlayWeatherAsync(warm.Entry, DateTime.UtcNow, warm.Entry.EndUtc - DateTime.UtcNow, ct, warm).ConfigureAwait(false);
+                    }
+
+                    continue;
+                }
+
                 var now = DateTime.UtcNow;
                 var resolved = _resolver.Resolve(_stationId, now);
                 if (resolved is null)
@@ -237,7 +281,7 @@ public sealed class FfmpegRestreamer : IDisposable
                 var playable = entry.Kind != EntryKind.Slate
                     && entry.Item is not null
                     && segment is not null
-                    && entry.ProgramId != lastFailedProgramId
+                    && entry.ProgramId != _lastFailedProgramId
                     && (openProblem = FileProbe.Describe(segment.Part.Path)) is null;
 
                 if (!playable)
@@ -247,9 +291,9 @@ public sealed class FfmpegRestreamer : IDisposable
                         _logger.LogWarning("JellyStations [{Station}]: cannot open {Title}: {Reason}", _stationName, entry.Item.DisplayTitle, openProblem);
                         Fault(entry.Item.DisplayTitle + ": " + openProblem);
                         // The card for a long program is drawn in pieces and the file is tried again between them: one airing, one report.
-                        if (entry.ProgramId != unopenedProgramId)
+                        if (entry.ProgramId != _unopenedProgramId)
                         {
-                            unopenedProgramId = entry.ProgramId;
+                            _unopenedProgramId = entry.ProgramId;
                             Problem(segment?.Part.Path, entry.Item, ProblemKind.CannotOpen, openProblem);
                         }
                     }
@@ -259,193 +303,8 @@ public sealed class FfmpegRestreamer : IDisposable
                     continue;
                 }
 
-                var item = entry.Item!;
-                var part = segment!;
-                var seek = part.Seek;
-                // Cut the file when the schedule ends before it does; otherwise play the file (this part) to its end.
-                var cut = remaining < part.Remaining;
-                var duration = cut ? remaining : (TimeSpan?)null;
-                var segmentEnd = now + (cut ? remaining : part.Remaining);
-                var overlay = OverlayInput();
-                var profile = EffectiveProfile();
-                var upNext = await UpNextInputAsync(entry, cut ? remaining : part.Remaining, part.IsLast || cut, profile, ct).ConfigureAwait(false);
-                string? softwareReason = null;
-                var softwareAfterFailure = false;
-                if (profile.HardwareDecode.Length > 0)
-                {
-                    if (_softwarePrograms.Contains(entry.ProgramId))
-                    {
-                        softwareReason = profile.HardwareDecode + " failed on this program";
-                        softwareAfterFailure = true;
-                    }
-                    else
-                    {
-                        softwareReason = _policy.WhyNot(part.Part);
-                    }
-
-                    if (softwareReason is not null)
-                    {
-                        profile = WithoutHardwareDecode(profile);
-                    }
-                }
-
-                var hardwareDecode = profile.HardwareDecode.Length > 0;
-                var hdrOutput = profile.IsHdrOutput;
-                var tonemap = !hdrOutput && part.Part.IsHdr && _tonemapSupported;
-                // An HDR10 channel needs the source's transfer to keep or convert it; an SDR channel only to tone map it.
-                var transfer = hdrOutput || tonemap ? part.Part.HdrTransfer : null;
-                var subtitles = await SubtitleInputAsync(part.Part, ct).ConfigureAwait(false);
-                // A file flagged progressive whose picture carries fields all the same (found by the background check)
-                // is deinterlaced like a flagged one, with the field order the check saw.
-                var foundFields = profile.DeinterlacesByFile ? _interlace?.FoundFieldOrder(part.Part) : null;
-                var args = FfmpegArgsBuilder.ForSource(part.Part.Path, part.Part.HasAudio, part.Part.AudioStreamIndex, transfer, seek, duration, NextTsOffset(), profile, overlay, part.Part.VideoCodec, upNext, subtitles, part.Part.IsInterlaced || foundFields is not null, foundFields);
-                PrepareNextSubtitles(entry, ct);
-                if (profile.DeinterlacesByFile && _interlace is not null && NextProgramAfter(entry)?.Item is { } upcoming)
-                {
-                    // Whatever airs next is looked at first, so a file the check has not reached yet is settled before its turn.
-                    _interlace.Prioritize(upcoming);
-                }
-
-                _logger.LogInformation(
-                    "JellyStations [{Station}]: playing {Title}{Part} from {Seek} ({Remaining} remaining){Hdr}{Hw}{Card}{Subs}{Deint}",
-                    _stationName,
-                    item.DisplayTitle,
-                    item.IsMultiPart ? " part " + (part.Index + 1) + "/" + item.Parts.Count : string.Empty,
-                    seek.ToString(@"hh\:mm\:ss"),
-                    remaining.ToString(@"hh\:mm\:ss"),
-                    hdrOutput ? (part.Part.IsHdr ? ", HDR10 out" : ", SDR source into HDR10") : tonemap ? ", tone mapping HDR to SDR" : string.Empty,
-                    hardwareDecode ? ", " + profile.HardwareDecode + " decoding" : softwareReason is null ? string.Empty : ", software decoding (" + softwareReason + ")",
-                    upNext is null ? string.Empty : ", up next card at " + string.Join(", ", upNext.Windows.Select(w => w.From.ToString("0", CultureInfo.InvariantCulture) + "s")),
-                    subtitles is null ? (part.Part.HasSubtitles ? ", subtitles unavailable" : string.Empty) : subtitles.IsBitmap ? ", bitmap subtitles" : ", subtitles burned in",
-                    foundFields is not null ? ", deinterlacing (interlacing found in the picture, " + foundFields + ")" : profile.Deinterlaces(part.Part.IsInterlaced) ? ", deinterlacing" : string.Empty);
-                _logger.LogDebug("JellyStations ffmpeg {Args}", FfmpegArgsBuilder.ToLogString(args));
-                _telemetry = new SegmentTelemetry(item.DisplayTitle, isSlate: false, profile.HardwareDecode, profile.VideoEncoder, tonemap, part.Part.IsHdr, overlay is not null)
-                {
-                    DecoderSkipReason = softwareReason,
-                    DecoderSkipAfterFailure = softwareAfterFailure
-                };
-
-                var started = DateTime.UtcNow;
-                var exitCode = await RunProcessAsync(args, entry.EndUtc + HardKillGrace, ct).ConfigureAwait(false);
-                var ran = DateTime.UtcNow - started;
-
-                if (ct.IsCancellationRequested)
-                {
-                    break;
-                }
-
-                // Early means before this segment's planned end: a part finishing on time is not a failure.
-                var endedEarly = DateTime.UtcNow < segmentEnd - MinSegment;
-                var quickFailure = IsQuickFailure(exitCode, ran);
-                if (quickFailure && hardwareDecode)
-                {
-                    // The GPU decoders do not fall back to software by themselves. A device that cannot be opened
-                    // (missing driver, wrong node) fails every file, so that disables hardware decoding for the
-                    // session; anything else is taken as this file being beyond the decoder and only this program
-                    // is replayed in software.
-                    var detail = _telemetry?.FirstError ?? _lastStderr;
-                    var deviceProblem = _telemetry?.DecoderFallback is not null || _softwarePrograms.Count > 0;
-                    if (deviceProblem)
-                    {
-                        _hardwareDecodeSupported = false;
-                        // The device, not the files: take back what was put down to the first file it failed on.
-                        foreach (var blamed in _hardwareProblemPaths)
-                        {
-                            _problems?.Retract(blamed, ProblemKind.HardwareDecode);
-                        }
-
-                        _hardwareProblemPaths.Clear();
-                        _logger.LogWarning("JellyStations [{Station}]: ffmpeg exited with {Code} with {Kind} decoding; continuing with software decoding", _stationName, exitCode, profile.HardwareDecode);
-                        Fault(profile.HardwareDecode + " hardware decoding failed on " + item.DisplayTitle + " (ffmpeg exit " + exitCode + "); software decoding until the stream restarts" + Detail(detail));
-                    }
-                    else
-                    {
-                        _softwarePrograms.Add(entry.ProgramId);
-                        _hardwareProblemPaths.Add(part.Part.Path);
-                        Problem(part.Part.Path, item, ProblemKind.HardwareDecode, profile.HardwareDecode + " decoding stopped with ffmpeg exit " + exitCode + Detail(detail));
-                        _logger.LogWarning("JellyStations [{Station}]: ffmpeg exited with {Code} with {Kind} decoding on {Title}; replaying it with software decoding", _stationName, exitCode, profile.HardwareDecode, item.DisplayTitle);
-                        Fault(profile.HardwareDecode + " could not decode " + item.DisplayTitle + " (ffmpeg exit " + exitCode + "); this program plays with software decoding" + Detail(detail));
-                    }
-
-                    continue;
-                }
-
-                if (quickFailure && tonemap)
-                {
-                    // zscale/tonemap missing from this ffmpeg build: play the HDR file untouched (tagged SDR) rather than show a card.
-                    _tonemapSupported = false;
-                    _logger.LogWarning("JellyStations [{Station}]: ffmpeg exited with {Code} while tone mapping; continuing without tone mapping", _stationName, exitCode);
-                    Fault("HDR tone mapping failed (ffmpeg exit " + exitCode + "); HDR programs play without it until the stream restarts" + Detail(_lastStderr));
-                    continue;
-                }
-
-                if (quickFailure && upNext is not null)
-                {
-                    // The card overlay is the newest thing in the graph: drop it for this session and replay.
-                    _upNextSupported = false;
-                    _logger.LogWarning("JellyStations [{Station}]: ffmpeg exited with {Code} with the up next card; continuing without it", _stationName, exitCode);
-                    Fault("Up next card failed (ffmpeg exit " + exitCode + "); disabled until the stream restarts" + Detail(_lastStderr));
-                    continue;
-                }
-
-                if (quickFailure && overlay is not null)
-                {
-                    // The overlay filter (or the logo file) is the likely culprit: drop the overlay for this session and replay.
-                    _overlaySupported = false;
-                    _logger.LogWarning("JellyStations [{Station}]: ffmpeg exited with {Code} with the logo overlay; continuing without it", _stationName, exitCode);
-                    Fault("Logo overlay failed (ffmpeg exit " + exitCode + "); disabled until the stream restarts");
-                    continue;
-                }
-
-                if (quickFailure)
-                {
-                    consecutiveFailures++;
-                    lastFailedProgramId = entry.ProgramId;
-                    _logger.LogWarning("JellyStations [{Station}]: ffmpeg exited with {Code} after {Seconds:0.0}s for {Path}", _stationName, exitCode, ran.TotalSeconds, item.Path);
-                    Fault(item.DisplayTitle + ": ffmpeg exited with code " + exitCode + " after " + ran.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)
-                        + "s (" + part.Part.Path + ")" + Detail(_lastStderr));
-                    Problem(part.Part.Path, item, ProblemKind.WouldNotPlay, "ffmpeg exit " + exitCode + Detail(_telemetry?.FirstError ?? _lastStderr));
-                    if (consecutiveFailures >= 5)
-                    {
-                        _logger.LogError("JellyStations [{Station}]: 5 consecutive encoder failures; showing a slate for 60s", _stationName);
-                        Fault("5 consecutive encoder failures; showing a slate for 60s");
-                        await RunSlateAsync(TimeSpan.FromSeconds(60), "Technical difficulties", ct).ConfigureAwait(false);
-                        consecutiveFailures = 0;
-                    }
-                    else
-                    {
-                        await Task.Delay(TimeSpan.FromSeconds(Math.Min(5, consecutiveFailures * 2)), ct).ConfigureAwait(false);
-                    }
-                }
-                else if (endedEarly)
-                {
-                    consecutiveFailures = 0;
-                    lastFailedProgramId = entry.ProgramId;
-                    _logger.LogInformation("JellyStations [{Station}]: {Title} ended early (exit {Code}); filling until scheduled end", _stationName, item.DisplayTitle, exitCode);
-                    Problem(part.Part.Path, item, ProblemKind.EndedEarly, EndedEarlyDetail(segmentEnd - DateTime.UtcNow, seek + ran, exitCode, _telemetry?.FirstDamage ?? _telemetry?.FirstError));
-                }
-                else
-                {
-                    consecutiveFailures = 0;
-                    var damage = _telemetry?.Damage ?? 0;
-                    if (damage >= FfmpegStderr.DamageLinesToReport)
-                    {
-                        Problem(part.Part.Path, item, ProblemKind.DecodeErrors, damage.ToString(CultureInfo.InvariantCulture) + " lines of decode errors, the first: " + _telemetry?.FirstDamage);
-                    }
-                    else if (!softwareAfterFailure)
-                    {
-                        // Played to its end from the start and uncut: whatever was wrong with it before is not any more.
-                        _problems?.PlayedClean(part.Part.Path, whole: !cut && seek < MinSegment && damage == 0);
-                    }
-
-                    // The file ran out a hair before the clock (metadata runtime vs. real length): wait it out rather
-                    // than re-spawning ffmpeg for a fraction of a second until the offset moves on.
-                    var gap = segmentEnd - DateTime.UtcNow;
-                    if (gap > TimeSpan.FromMilliseconds(200))
-                    {
-                        await Task.Delay(gap, ct).ConfigureAwait(false);
-                    }
-                }
+                var launch = await PrepareProgramAsync(entry, segment!, now, NextTsOffset(), ct).ConfigureAwait(false);
+                await PlayProgramAsync(launch, null, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -453,6 +312,7 @@ public sealed class FfmpegRestreamer : IDisposable
             }
             catch (Exception ex)
             {
+                DiscardWarm();
                 _logger.LogError(ex, "JellyStations [{Station}]: restreamer loop error", _stationName);
                 Fault("Restreamer error: " + ex.Message);
                 try
@@ -465,6 +325,558 @@ public sealed class FfmpegRestreamer : IDisposable
                 }
             }
         }
+
+        DiscardWarm();
+    }
+
+    /// <summary>One ffmpeg run's own record: its telemetry and its last stderr line, kept apart while it is warming up.</summary>
+    private class RunTrace
+    {
+        public required SegmentTelemetry Telemetry { get; init; }
+
+        /// <summary>The last line this process wrote to stderr.</summary>
+        public string? LastStderr { get; set; }
+    }
+
+    /// <summary>One part of a program, ready to start: its ffmpeg arguments and what is needed to judge how it went.</summary>
+    private sealed class ProgramLaunch : RunTrace
+    {
+        public required ScheduleEntry Entry { get; init; }
+
+        public required PlayableSegment Part { get; init; }
+
+        /// <summary>When it goes on the air, on the schedule's clock.</summary>
+        public required DateTime StartUtc { get; init; }
+
+        /// <summary>How long it plays: to the end of the part, or to the end of the entry when that comes first.</summary>
+        public required TimeSpan Length { get; init; }
+
+        /// <summary>True when the schedule ends the program before the part's file does.</summary>
+        public required bool Cut { get; init; }
+
+        public required TimeSpan TsOffset { get; init; }
+
+        public required List<string> Args { get; init; }
+
+        public required EncodingProfile Profile { get; init; }
+
+        public FfmpegArgsBuilder.LogoOverlayInput? Overlay { get; init; }
+
+        public FfmpegArgsBuilder.UpNextCardInput? UpNext { get; init; }
+
+        public FfmpegArgsBuilder.SubtitleInput? Subtitles { get; init; }
+
+        public string? SoftwareReason { get; init; }
+
+        public bool SoftwareAfterFailure { get; init; }
+
+        public bool Tonemap { get; init; }
+
+        public string? FoundFields { get; init; }
+
+        public PlayableItem Item => Entry.Item!;
+
+        public DateTime SegmentEnd => StartUtc + Length;
+    }
+
+    /// <summary>
+    /// The next run's ffmpeg started before its turn, its first seconds read ahead (see <see cref="PrerollReader"/>):
+    /// a program part (<see cref="Program"/>) or a weather segment (<see cref="Weather"/>).
+    /// </summary>
+    private sealed class WarmStart : IDisposable
+    {
+        public ProgramLaunch? Program { get; init; }
+
+        public WeatherSegment? Weather { get; init; }
+
+        public required ScheduleEntry Entry { get; init; }
+
+        /// <summary>The boundary it starts at, on the schedule's clock.</summary>
+        public required DateTime StartUtc { get; init; }
+
+        public required TimeSpan TsOffset { get; init; }
+
+        public required RunTrace Trace { get; init; }
+
+        public string Title => Program?.Item.DisplayTitle ?? Weather?.Title ?? Entry.Title;
+
+        public required ProcessRunner Process { get; init; }
+
+        public required PrerollReader Feed { get; init; }
+
+        public void Dispose() => Process.Dispose();
+    }
+
+    /// <summary>When to start the next program and where its timestamps must carry on from.</summary>
+    private sealed record WarmPlan(DateTime AtUtc, DateTime BoundaryUtc, TimeSpan TsOffset);
+
+    /// <summary>
+    /// Builds the ffmpeg run of one program part starting at <paramref name="startUtc"/> (now, or the coming boundary
+    /// for a warm start). Touches no state of the loop but the session-wide fallbacks the helpers already manage.
+    /// </summary>
+    private async Task<ProgramLaunch> PrepareProgramAsync(ScheduleEntry entry, PlayableSegment part, DateTime startUtc, TimeSpan tsOffset, CancellationToken ct)
+    {
+        var item = entry.Item!;
+        var remaining = entry.EndUtc - startUtc;
+        // Cut the file when the schedule ends before it does; otherwise play the file (this part) to its end. Either
+        // way the run is limited to its planned length, so the next one's timestamps can follow on exactly.
+        var cut = remaining < part.Remaining;
+        var length = cut ? remaining : part.Remaining;
+        var overlay = OverlayInput();
+        var profile = EffectiveProfile();
+        var upNext = await UpNextInputAsync(entry, length, part.IsLast || cut, profile, ct).ConfigureAwait(false);
+        string? softwareReason = null;
+        var softwareAfterFailure = false;
+        if (profile.HardwareDecode.Length > 0)
+        {
+            bool failedBefore;
+            lock (_softwarePrograms)
+            {
+                failedBefore = _softwarePrograms.Contains(entry.ProgramId);
+            }
+
+            if (failedBefore)
+            {
+                softwareReason = profile.HardwareDecode + " failed on this program";
+                softwareAfterFailure = true;
+            }
+            else
+            {
+                softwareReason = _policy.WhyNot(part.Part);
+            }
+
+            if (softwareReason is not null)
+            {
+                profile = WithoutHardwareDecode(profile);
+            }
+        }
+
+        var hdrOutput = profile.IsHdrOutput;
+        var tonemap = !hdrOutput && part.Part.IsHdr && _tonemapSupported;
+        // An HDR10 channel needs the source's transfer to keep or convert it; an SDR channel only to tone map it.
+        var transfer = hdrOutput || tonemap ? part.Part.HdrTransfer : null;
+        var subtitles = await SubtitleInputAsync(part.Part, ct).ConfigureAwait(false);
+        // A file flagged progressive whose picture carries fields all the same (found by the background check)
+        // is deinterlaced like a flagged one, with the field order the check saw.
+        var foundFields = profile.DeinterlacesByFile ? _interlace?.FoundFieldOrder(part.Part) : null;
+        var args = FfmpegArgsBuilder.ForSource(part.Part.Path, part.Part.HasAudio, part.Part.AudioStreamIndex, transfer, part.Seek, length, tsOffset, profile, overlay, part.Part.VideoCodec, upNext, subtitles, part.Part.IsInterlaced || foundFields is not null, foundFields);
+        PrepareNextSubtitles(entry, ct);
+        if (profile.DeinterlacesByFile && _interlace is not null && NextProgramAfter(entry)?.Item is { } upcoming)
+        {
+            // Whatever airs next is looked at first, so a file the check has not reached yet is settled before its turn.
+            _interlace.Prioritize(upcoming);
+        }
+
+        return new ProgramLaunch
+        {
+            Entry = entry,
+            Part = part,
+            StartUtc = startUtc,
+            Length = length,
+            Cut = cut,
+            TsOffset = tsOffset,
+            Args = args,
+            Profile = profile,
+            Telemetry = new SegmentTelemetry(item.DisplayTitle, isSlate: false, profile.HardwareDecode, profile.VideoEncoder, tonemap, part.Part.IsHdr, overlay is not null)
+            {
+                DecoderSkipReason = softwareReason,
+                DecoderSkipAfterFailure = softwareAfterFailure
+            },
+            Overlay = overlay,
+            UpNext = upNext,
+            Subtitles = subtitles,
+            SoftwareReason = softwareReason,
+            SoftwareAfterFailure = softwareAfterFailure,
+            Tonemap = tonemap,
+            FoundFields = foundFields
+        };
+    }
+
+    /// <summary>Puts one program part on the air (started now, or the warm start already running) and deals with how it ended.</summary>
+    private async Task PlayProgramAsync(ProgramLaunch launch, WarmStart? warm, CancellationToken ct)
+    {
+        var entry = launch.Entry;
+        var item = launch.Item;
+        var part = launch.Part;
+        var profile = launch.Profile;
+        var hardwareDecode = profile.HardwareDecode.Length > 0;
+        var upNext = launch.UpNext;
+        var subtitles = launch.Subtitles;
+        var foundFields = launch.FoundFields;
+        _logger.LogInformation(
+            "JellyStations [{Station}]: playing {Title}{Part} from {Seek} ({Remaining} remaining){Warm}{Hdr}{Hw}{Card}{Subs}{Deint}",
+            _stationName,
+            item.DisplayTitle,
+            item.IsMultiPart ? " part " + (part.Index + 1) + "/" + item.Parts.Count : string.Empty,
+            part.Seek.ToString(@"hh\:mm\:ss"),
+            (entry.EndUtc - launch.StartUtc).ToString(@"hh\:mm\:ss"),
+            warm is null ? string.Empty : string.Create(CultureInfo.InvariantCulture, $", warm start ({warm.Feed.Held.TotalSeconds:0.0} s ready)"),
+            profile.IsHdrOutput ? (part.Part.IsHdr ? ", HDR10 out" : ", SDR source into HDR10") : launch.Tonemap ? ", tone mapping HDR to SDR" : string.Empty,
+            hardwareDecode ? ", " + profile.HardwareDecode + " decoding" : launch.SoftwareReason is null ? string.Empty : ", software decoding (" + launch.SoftwareReason + ")",
+            upNext is null ? string.Empty : ", up next card at " + string.Join(", ", upNext.Windows.Select(w => w.From.ToString("0", CultureInfo.InvariantCulture) + "s")),
+            subtitles is null ? (part.Part.HasSubtitles ? ", subtitles unavailable" : string.Empty) : subtitles.IsBitmap ? ", bitmap subtitles" : ", subtitles burned in",
+            foundFields is not null ? ", deinterlacing (interlacing found in the picture, " + foundFields + ")" : profile.Deinterlaces(part.Part.IsInterlaced) ? ", deinterlacing" : string.Empty);
+        _logger.LogDebug("JellyStations ffmpeg {Args}", FfmpegArgsBuilder.ToLogString(launch.Args));
+        launch.Telemetry.MarkOnAir();
+        _telemetry = launch.Telemetry;
+        _lastStderr = launch.LastStderr;
+
+        var next = new WarmPlan(launch.SegmentEnd - WarmLead, launch.SegmentEnd, launch.TsOffset + launch.Length);
+        // The run is limited to its length by ffmpeg itself; the hard stop is only for a hung encoder, and leaves room
+        // for a chain of warm starts running up to MaxWarmLate behind the clock.
+        var hardKill = entry.EndUtc + HardKillGrace + MaxWarmLate;
+        var started = DateTime.UtcNow;
+        var exitCode = warm is null
+            ? await RunProcessAsync(launch.Args, hardKill, ct, line => OnRunStderr(line, launch), next).ConfigureAwait(false)
+            : await RunStartedAsync(warm.Process, warm.Feed, _pacer ?? new TsPacer(), hardKill, ct, next).ConfigureAwait(false);
+        var ran = DateTime.UtcNow - started;
+
+        if (ct.IsCancellationRequested)
+        {
+            return;
+        }
+
+        // Early means before this segment's planned end: a part finishing on time is not a failure.
+        var endedEarly = DateTime.UtcNow < launch.SegmentEnd - MinSegment;
+        var quickFailure = IsQuickFailure(exitCode, ran);
+        if (quickFailure || endedEarly)
+        {
+            // Whatever was started for the boundary was planned on this run reaching it.
+            DiscardWarm();
+        }
+
+        if (quickFailure && hardwareDecode)
+        {
+            // The GPU decoders do not fall back to software by themselves. A device that cannot be opened
+            // (missing driver, wrong node) fails every file, so that disables hardware decoding for the
+            // session; anything else is taken as this file being beyond the decoder and only this program
+            // is replayed in software.
+            var detail = _telemetry?.FirstError ?? _lastStderr;
+            bool deviceProblem;
+            lock (_softwarePrograms)
+            {
+                deviceProblem = _telemetry?.DecoderFallback is not null || _softwarePrograms.Count > 0;
+            }
+
+            if (deviceProblem)
+            {
+                _hardwareDecodeSupported = false;
+                // The device, not the files: take back what was put down to the first file it failed on.
+                foreach (var blamed in _hardwareProblemPaths)
+                {
+                    _problems?.Retract(blamed, ProblemKind.HardwareDecode);
+                }
+
+                _hardwareProblemPaths.Clear();
+                _logger.LogWarning("JellyStations [{Station}]: ffmpeg exited with {Code} with {Kind} decoding; continuing with software decoding", _stationName, exitCode, profile.HardwareDecode);
+                Fault(profile.HardwareDecode + " hardware decoding failed on " + item.DisplayTitle + " (ffmpeg exit " + exitCode + "); software decoding until the stream restarts" + Detail(detail));
+            }
+            else
+            {
+                lock (_softwarePrograms)
+                {
+                    _softwarePrograms.Add(entry.ProgramId);
+                }
+
+                _hardwareProblemPaths.Add(part.Part.Path);
+                Problem(part.Part.Path, item, ProblemKind.HardwareDecode, profile.HardwareDecode + " decoding stopped with ffmpeg exit " + exitCode + Detail(detail));
+                _logger.LogWarning("JellyStations [{Station}]: ffmpeg exited with {Code} with {Kind} decoding on {Title}; replaying it with software decoding", _stationName, exitCode, profile.HardwareDecode, item.DisplayTitle);
+                Fault(profile.HardwareDecode + " could not decode " + item.DisplayTitle + " (ffmpeg exit " + exitCode + "); this program plays with software decoding" + Detail(detail));
+            }
+
+            return;
+        }
+
+        if (quickFailure && launch.Tonemap)
+        {
+            // zscale/tonemap missing from this ffmpeg build: play the HDR file untouched (tagged SDR) rather than show a card.
+            _tonemapSupported = false;
+            _logger.LogWarning("JellyStations [{Station}]: ffmpeg exited with {Code} while tone mapping; continuing without tone mapping", _stationName, exitCode);
+            Fault("HDR tone mapping failed (ffmpeg exit " + exitCode + "); HDR programs play without it until the stream restarts" + Detail(_lastStderr));
+            return;
+        }
+
+        if (quickFailure && upNext is not null)
+        {
+            // The card overlay is the newest thing in the graph: drop it for this session and replay.
+            _upNextSupported = false;
+            _logger.LogWarning("JellyStations [{Station}]: ffmpeg exited with {Code} with the up next card; continuing without it", _stationName, exitCode);
+            Fault("Up next card failed (ffmpeg exit " + exitCode + "); disabled until the stream restarts" + Detail(_lastStderr));
+            return;
+        }
+
+        if (quickFailure && launch.Overlay is not null)
+        {
+            // The overlay filter (or the logo file) is the likely culprit: drop the overlay for this session and replay.
+            _overlaySupported = false;
+            _logger.LogWarning("JellyStations [{Station}]: ffmpeg exited with {Code} with the logo overlay; continuing without it", _stationName, exitCode);
+            Fault("Logo overlay failed (ffmpeg exit " + exitCode + "); disabled until the stream restarts");
+            return;
+        }
+
+        if (quickFailure)
+        {
+            _consecutiveFailures++;
+            _lastFailedProgramId = entry.ProgramId;
+            _logger.LogWarning("JellyStations [{Station}]: ffmpeg exited with {Code} after {Seconds:0.0}s for {Path}", _stationName, exitCode, ran.TotalSeconds, item.Path);
+            Fault(item.DisplayTitle + ": ffmpeg exited with code " + exitCode + " after " + ran.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)
+                + "s (" + part.Part.Path + ")" + Detail(_lastStderr));
+            Problem(part.Part.Path, item, ProblemKind.WouldNotPlay, "ffmpeg exit " + exitCode + Detail(_telemetry?.FirstError ?? _lastStderr));
+            if (_consecutiveFailures >= 5)
+            {
+                _logger.LogError("JellyStations [{Station}]: 5 consecutive encoder failures; showing a slate for 60s", _stationName);
+                Fault("5 consecutive encoder failures; showing a slate for 60s");
+                await RunSlateAsync(TimeSpan.FromSeconds(60), "Technical difficulties", ct).ConfigureAwait(false);
+                _consecutiveFailures = 0;
+            }
+            else
+            {
+                await Task.Delay(TimeSpan.FromSeconds(Math.Min(5, _consecutiveFailures * 2)), ct).ConfigureAwait(false);
+            }
+        }
+        else if (endedEarly)
+        {
+            _consecutiveFailures = 0;
+            _lastFailedProgramId = entry.ProgramId;
+            _logger.LogInformation("JellyStations [{Station}]: {Title} ended early (exit {Code}); filling until scheduled end", _stationName, item.DisplayTitle, exitCode);
+            Problem(part.Part.Path, item, ProblemKind.EndedEarly, EndedEarlyDetail(launch.SegmentEnd - DateTime.UtcNow, part.Seek + ran, exitCode, _telemetry?.FirstDamage ?? _telemetry?.FirstError));
+        }
+        else
+        {
+            _consecutiveFailures = 0;
+            var damage = _telemetry?.Damage ?? 0;
+            if (damage >= FfmpegStderr.DamageLinesToReport)
+            {
+                Problem(part.Part.Path, item, ProblemKind.DecodeErrors, damage.ToString(CultureInfo.InvariantCulture) + " lines of decode errors, the first: " + _telemetry?.FirstDamage);
+            }
+            else if (!launch.SoftwareAfterFailure)
+            {
+                // Played to its end from the start and uncut: whatever was wrong with it before is not any more.
+                _problems?.PlayedClean(part.Part.Path, whole: !launch.Cut && part.Seek < MinSegment && damage == 0);
+            }
+
+            // With the next program warmed up it takes over straight away. Otherwise, when the file ran out a hair
+            // before the clock (metadata runtime vs. real length), wait it out rather than re-spawning ffmpeg for a
+            // fraction of a second until the offset moves on.
+            if (!await WarmReadyAsync().ConfigureAwait(false))
+            {
+                var gap = launch.SegmentEnd - DateTime.UtcNow;
+                if (gap > TimeSpan.FromMilliseconds(200))
+                {
+                    await Task.Delay(gap, ct).ConfigureAwait(false);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Starts the program that follows <paramref name="plan"/>'s boundary, if one does: resolved at the boundary,
+    /// with its timestamps carrying on where this run's end, its first seconds read ahead. Null when what follows is
+    /// not a playable program (weather, a slate, a file that will not open) or the start failed; the loop then
+    /// starts it the ordinary way.
+    /// </summary>
+    private async Task<WarmStart?> WarmUpAsync(WarmPlan plan, CancellationToken ct)
+    {
+        try
+        {
+            var following = _resolver.Resolve(_stationId, plan.BoundaryUtc + BoundaryProbe)?.Entry;
+            if (following is { Kind: EntryKind.Weather })
+            {
+                return await WarmWeatherAsync(following, plan, ct).ConfigureAwait(false);
+            }
+
+            var target = WarmTarget(plan.BoundaryUtc);
+            if (target is null)
+            {
+                return null;
+            }
+
+            var (entry, part) = target.Value;
+            if (entry.ProgramId == _lastFailedProgramId || FileProbe.Describe(part.Part.Path) is not null)
+            {
+                return null;
+            }
+
+            var launch = await PrepareProgramAsync(entry, part, plan.BoundaryUtc, plan.TsOffset, ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested)
+            {
+                return null;
+            }
+
+            var proc = ProcessRunner.Start(_ffmpegPath, launch.Args, line => OnRunStderr(line, launch));
+            var feed = new PrerollReader(proc.Stdout);
+            feed.Start(PrerollSpan, PrerollMaxBytes, ct);
+            _logger.LogInformation("JellyStations [{Station}]: warming up {Title} to follow at {Boundary:HH:mm:ss} UTC", _stationName, entry.Item!.DisplayTitle, plan.BoundaryUtc);
+            return new WarmStart { Program = launch, Entry = entry, StartUtc = plan.BoundaryUtc, TsOffset = plan.TsOffset, Trace = launch, Process = proc, Feed = feed };
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "JellyStations [{Station}]: could not warm up the next program; it starts at the boundary instead", _stationName);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Builds the weather segment that starts at the boundary (screens drawn, music mixed) and starts its ffmpeg, so
+    /// the drawing, which can take seconds, is done while the previous segment is still on the air.
+    /// </summary>
+    private async Task<WarmStart?> WarmWeatherAsync(ScheduleEntry entry, WarmPlan plan, CancellationToken ct)
+    {
+        if (_weather is null || entry.EndUtc - plan.BoundaryUtc < MinSegment)
+        {
+            return null;
+        }
+
+        var profile = EffectiveProfile();
+        var segment = _weather(entry, plan.BoundaryUtc, profile);
+        if (segment is null || segment.Slides.Count == 0 || (segment.StartUtc - plan.BoundaryUtc).Duration() > TimeSpan.FromSeconds(0.5) || segment.TotalSeconds < MinSegment.TotalSeconds)
+        {
+            return null;
+        }
+
+        if (segment.Audio.Count > 0)
+        {
+            segment.MixedAudioPath = await MixWeatherMusicAsync(segment, ct).ConfigureAwait(false);
+        }
+
+        if (ct.IsCancellationRequested)
+        {
+            return null;
+        }
+
+        var args = FfmpegArgsBuilder.ForWeather(segment, plan.TsOffset, profile);
+        _logger.LogDebug("JellyStations ffmpeg {Args}", FfmpegArgsBuilder.ToLogString(args));
+        var trace = new RunTrace { Telemetry = new SegmentTelemetry(segment.Title, isSlate: false, string.Empty, profile.VideoEncoder, toneMapping: false, sourceIsHdr: false, overlay: false) };
+        var proc = ProcessRunner.Start(_ffmpegPath, args, line => OnRunStderr(line, trace));
+        var feed = new PrerollReader(proc.Stdout);
+        feed.Start(PrerollSpan, PrerollMaxBytes, ct);
+        _logger.LogInformation("JellyStations [{Station}]: warming up the next weather segment to follow at {Boundary:HH:mm:ss} UTC", _stationName, plan.BoundaryUtc);
+        return new WarmStart { Weather = segment, Entry = entry, StartUtc = plan.BoundaryUtc, TsOffset = plan.TsOffset, Trace = trace, Process = proc, Feed = feed };
+    }
+
+    /// <summary>The program part that starts at <paramref name="boundaryUtc"/>, or null when no playable program part does.</summary>
+    private (ScheduleEntry Entry, PlayableSegment Part)? WarmTarget(DateTime boundaryUtc)
+    {
+        // Looked up a hair past the boundary, so an entry ending there is not mistaken for the one that follows.
+        var probe = boundaryUtc + BoundaryProbe;
+        var resolved = _resolver.Resolve(_stationId, probe);
+        if (resolved is null || resolved.Entry.Kind != EntryKind.Program || resolved.Entry.Item is null)
+        {
+            return null;
+        }
+
+        var offset = resolved.Offset - BoundaryProbe;
+        var part = resolved.Entry.Item.SegmentAt(offset < TimeSpan.Zero ? TimeSpan.Zero : offset);
+        var length = resolved.Entry.EndUtc - boundaryUtc;
+        if (part.Remaining < MinSegment || length < MinSegment)
+        {
+            return null;
+        }
+
+        return (resolved.Entry, part);
+    }
+
+    /// <summary>True when a warm start for the coming boundary is up (waiting briefly for one still being set up).</summary>
+    private async Task<bool> WarmReadyAsync()
+    {
+        var task = _warmTask;
+        if (task is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            return await task.WaitAsync(WarmSetupWait).ConfigureAwait(false) is not null;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The warm start for this boundary when it still fits: the schedule still has that program part there, and the
+    /// stream has not drifted from the clock (a run that lagged starts the next one the ordinary way, on the clock).
+    /// Anything that does not fit is stopped.
+    /// </summary>
+    private async Task<WarmStart?> TakeWarmAsync()
+    {
+        if (!await WarmReadyAsync().ConfigureAwait(false))
+        {
+            DiscardWarm();
+            return null;
+        }
+
+        var warm = _warmTask!.Result!;
+        _warmTask = null;
+        var now = DateTime.UtcNow;
+        string? reason = null;
+        if (now > warm.StartUtc + MaxWarmLate)
+        {
+            reason = "the stream is " + (now - warm.StartUtc).TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s behind the clock";
+        }
+        else if (now < warm.StartUtc - MaxWarmEarly)
+        {
+            reason = "the run before it ended early";
+        }
+        else if (warm.Program is { } launch)
+        {
+            var target = WarmTarget(launch.StartUtc);
+            if (target is null || target.Value.Entry.ProgramId != launch.Entry.ProgramId || target.Value.Part.Index != launch.Part.Index
+                || (target.Value.Part.Seek - launch.Part.Seek).Duration() > TimeSpan.FromSeconds(1))
+            {
+                reason = "the schedule changed";
+            }
+        }
+        else if (_resolver.Resolve(_stationId, warm.StartUtc + BoundaryProbe)?.Entry is not { Kind: EntryKind.Weather } same || same.ProgramId != warm.Entry.ProgramId)
+        {
+            reason = "the schedule changed";
+        }
+
+        if (reason is null)
+        {
+            return warm;
+        }
+
+        _logger.LogInformation("JellyStations [{Station}]: not using the warm start of {Title}: {Reason}", _stationName, warm.Title, reason);
+        warm.Dispose();
+        return null;
+    }
+
+    /// <summary>Stops a warm start that will not be used (now, or once it has finished setting up).</summary>
+    private void DiscardWarm()
+    {
+        var task = Interlocked.Exchange(ref _warmTask, null);
+        if (task is null)
+        {
+            return;
+        }
+
+        _ = task.ContinueWith(t => { if (t.IsCompletedSuccessfully) { t.Result?.Dispose(); } }, TaskScheduler.Default);
+    }
+
+    /// <summary>A run's stderr: into its own telemetry, and the station's last line while it is the one on the air.</summary>
+    private void OnRunStderr(string line, RunTrace trace)
+    {
+        if (string.IsNullOrWhiteSpace(line))
+        {
+            return;
+        }
+
+        trace.LastStderr = line.Trim();
+        trace.Telemetry.Observe(line);
+        if (ReferenceEquals(_telemetry, trace.Telemetry))
+        {
+            _lastStderr = trace.LastStderr;
+        }
+
+        Note(line);
+        _logger.LogDebug("JellyStations ffmpeg [{Station}]: {Line}", _stationName, line);
     }
 
     /// <summary>The station's profile, minus hardware decoding once it has failed in this session.</summary>
@@ -719,41 +1131,85 @@ public sealed class FfmpegRestreamer : IDisposable
 
     /// <summary>
     /// One segment of a weather channel: a few minutes of screens and music built by the weather service for this
-    /// moment. Without places or when the screens cannot be drawn, a slate fills the entry instead.
+    /// moment, or the one warmed up while the previous segment played. Without places or when the screens cannot be
+    /// drawn, a slate fills the entry instead.
     /// </summary>
-    private async Task PlayWeatherAsync(ScheduleEntry entry, DateTime now, TimeSpan remaining, CancellationToken ct)
+    private async Task PlayWeatherAsync(ScheduleEntry entry, DateTime now, TimeSpan remaining, CancellationToken ct, WarmStart? warm = null)
     {
-        var profile = EffectiveProfile();
-        WeatherSegment? segment = null;
-        try
+        WeatherSegment segment;
+        RunTrace trace;
+        TimeSpan weatherOffset;
+        var skip = TimeSpan.Zero;
+        List<string>? args = null;
+        if (warm is not null)
         {
-            segment = _weather?.Invoke(entry, now, profile);
+            segment = warm.Weather!;
+            trace = warm.Trace;
+            weatherOffset = warm.TsOffset;
         }
-        catch (Exception ex)
+        else
         {
-            _logger.LogError(ex, "JellyStations [{Station}]: weather screens could not be built", _stationName);
-            Fault("Weather screens could not be built: " + ex.Message);
+            var profile = EffectiveProfile();
+            WeatherSegment? built = null;
+            try
+            {
+                built = _weather?.Invoke(entry, now, profile);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "JellyStations [{Station}]: weather screens could not be built", _stationName);
+                Fault("Weather screens could not be built: " + ex.Message);
+            }
+
+            if (built is null || built.Slides.Count == 0)
+            {
+                var hold = remaining < TimeSpan.FromSeconds(60) ? remaining : TimeSpan.FromSeconds(60);
+                await RunSlateAsync(hold, _weather is null ? _cardText : "Weather channel: add a place in the station editor", ct, entry.EndUtc).ConfigureAwait(false);
+                return;
+            }
+
+            segment = built;
+            if (segment.Audio.Count > 0)
+            {
+                segment.MixedAudioPath = await MixWeatherMusicAsync(segment, ct).ConfigureAwait(false);
+            }
+
+            // The segment starts at the moment it was asked for; drawing and mixing took time since. Skip that much
+            // of its start, so it ends on its time rather than running over into the next one.
+            skip = DateTime.UtcNow - segment.StartUtc;
+            var most = TimeSpan.FromSeconds(segment.TotalSeconds) - MinSegment;
+            skip = skip < TimeSpan.Zero ? TimeSpan.Zero : skip > most ? (most > TimeSpan.Zero ? most : TimeSpan.Zero) : skip;
+            weatherOffset = NextTsOffset();
+            args = FfmpegArgsBuilder.ForWeather(segment, weatherOffset, profile, skip);
+            trace = new RunTrace { Telemetry = new SegmentTelemetry(segment.Title, isSlate: false, string.Empty, profile.VideoEncoder, toneMapping: false, sourceIsHdr: false, overlay: false) };
         }
 
-        if (segment is null || segment.Slides.Count == 0)
-        {
-            var hold = remaining < TimeSpan.FromSeconds(60) ? remaining : TimeSpan.FromSeconds(60);
-            await RunSlateAsync(hold, _weather is null ? _cardText : "Weather channel: add a place in the station editor", ct, entry.EndUtc).ConfigureAwait(false);
-            return;
-        }
-
-        var args = FfmpegArgsBuilder.ForWeather(segment, NextTsOffset(), profile);
         _logger.LogInformation(
-            "JellyStations [{Station}]: weather segment of {Length} ({Screens} screens, {Tracks} music piece(s))",
+            "JellyStations [{Station}]: weather segment of {Length} ({Screens} screens, {Tracks} music piece(s){Mixed}){Start}",
             _stationName,
             (segment.EndUtc - segment.StartUtc).ToString(@"mm\:ss"),
             segment.Slides.Count,
-            segment.Audio.Count);
-        _logger.LogDebug("JellyStations ffmpeg {Args}", FfmpegArgsBuilder.ToLogString(args));
-        _telemetry = new SegmentTelemetry(segment.Title, isSlate: false, string.Empty, profile.VideoEncoder, toneMapping: false, sourceIsHdr: false, overlay: false);
+            segment.Audio.Count,
+            segment.MixedAudioPath is null ? string.Empty : ", mixed ahead",
+            warm is not null
+                ? string.Create(CultureInfo.InvariantCulture, $", warm start ({warm.Feed.Held.TotalSeconds:0.0} s ready)")
+                : skip > TimeSpan.FromMilliseconds(100) ? string.Create(CultureInfo.InvariantCulture, $", starting {skip.TotalSeconds:0.0} s in") : string.Empty);
+        if (args is not null)
+        {
+            _logger.LogDebug("JellyStations ffmpeg {Args}", FfmpegArgsBuilder.ToLogString(args));
+        }
+
+        trace.Telemetry.MarkOnAir();
+        _telemetry = trace.Telemetry;
+        _lastStderr = trace.LastStderr;
+        _onAirMixPath = segment.MixedAudioPath;
 
         var started = DateTime.UtcNow;
-        var exitCode = await RunProcessAsync(args, segment.EndUtc + HardKillGrace, ct).ConfigureAwait(false);
+        var next = new WarmPlan(segment.EndUtc - WarmLead, segment.EndUtc, weatherOffset + TimeSpan.FromSeconds(segment.TotalSeconds) - skip);
+        var hardKill = segment.EndUtc + HardKillGrace + MaxWarmLate;
+        var exitCode = warm is null
+            ? await RunProcessAsync(args!, hardKill, ct, line => OnRunStderr(line, trace), next).ConfigureAwait(false)
+            : await RunStartedAsync(warm.Process, warm.Feed, _pacer ?? new TsPacer(), hardKill, ct, next).ConfigureAwait(false);
         if (ct.IsCancellationRequested)
         {
             return;
@@ -762,6 +1218,7 @@ public sealed class FfmpegRestreamer : IDisposable
         var ran = DateTime.UtcNow - started;
         if (IsQuickFailure(exitCode, ran))
         {
+            DiscardWarm();
             _weatherFailures++;
             _logger.LogError("JellyStations [{Station}]: weather encoder failed (exit {Code}): {Error}", _stationName, exitCode, _lastStderr);
             Fault("Weather encoder failed (ffmpeg exit " + exitCode + ")" + Detail(_lastStderr));
@@ -778,6 +1235,12 @@ public sealed class FfmpegRestreamer : IDisposable
         }
 
         _weatherFailures = 0;
+        if (await WarmReadyAsync().ConfigureAwait(false))
+        {
+            // What follows is warmed up: it takes over straight away.
+            return;
+        }
+
         var gap = segment.EndUtc - DateTime.UtcNow;
         if (gap > TimeSpan.FromMilliseconds(200) && gap < TimeSpan.FromSeconds(10))
         {
@@ -785,13 +1248,89 @@ public sealed class FfmpegRestreamer : IDisposable
         }
     }
 
-    /// <summary>Runs one ffmpeg process to completion (or hard kill), pumping stdout into the buffer.</summary>
-    private async Task<int> RunProcessAsync(List<string> args, DateTime hardKillAtUtc, CancellationToken ct)
+    /// <summary>
+    /// Mixes a weather segment's music into one file (see <see cref="FfmpegArgsBuilder.ForWeatherMusic"/>) and returns
+    /// its path, or null to join the pieces in the segment's own graph as before: when mixing failed, or has failed
+    /// before in this session. The station's previous mixes are deleted first; their segments have finished.
+    /// </summary>
+    private async Task<string?> MixWeatherMusicAsync(WeatherSegment segment, CancellationToken ct)
+    {
+        if (!_musicMixSupported)
+        {
+            return null;
+        }
+
+        var prefix = _stationId.ToString("N") + "-";
+        var path = Path.Combine(_musicMixDir, prefix + new DateTimeOffset(segment.StartUtc, TimeSpan.Zero).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) + ".flac");
+        string? error = null;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            Directory.CreateDirectory(_musicMixDir);
+            foreach (var old in Directory.EnumerateFiles(_musicMixDir, prefix + "*.flac"))
+            {
+                // The segment on the air may still be reading its mix while the next one is mixed ahead.
+                if (!string.Equals(old, _onAirMixPath, StringComparison.Ordinal))
+                {
+                    TryDelete(old);
+                }
+            }
+
+            var args = FfmpegArgsBuilder.ForWeatherMusic(segment, path);
+            _logger.LogDebug("JellyStations ffmpeg {Args}", FfmpegArgsBuilder.ToLogString(args));
+            using var proc = ProcessRunner.Start(_ffmpegPath, args, line => error = string.IsNullOrWhiteSpace(line) ? error : line.Trim());
+            if (!await proc.WaitForExitAsync(MusicMixTimeout, ct).ConfigureAwait(false))
+            {
+                error = "ffmpeg did not finish within " + MusicMixTimeout.TotalSeconds.ToString("0", CultureInfo.InvariantCulture) + " s";
+            }
+            else if (proc.ExitCode != 0)
+            {
+                error = "ffmpeg exit " + proc.ExitCode + Detail(error);
+            }
+            else if (!File.Exists(path) || new FileInfo(path).Length == 0)
+            {
+                error = "ffmpeg wrote no file";
+            }
+            else
+            {
+                _logger.LogInformation("JellyStations [{Station}]: weather music ({Pieces} piece(s)) mixed ahead in {Seconds:0.00} s", _stationName, segment.Audio.Count, clock.Elapsed.TotalSeconds);
+                return path;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+
+        _musicMixSupported = false;
+        _logger.LogWarning("JellyStations [{Station}]: weather music could not be mixed ahead ({Error}); joining the pieces while playing until the stream restarts", _stationName, error);
+        Fault("Weather music could not be mixed ahead; joining the pieces while playing until the stream restarts" + Detail(error));
+        return null;
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception)
+        {
+            // In use or gone; the next mix tries again.
+        }
+    }
+
+    /// <summary>Starts one ffmpeg process and runs it to completion (or hard kill), pumping stdout into the buffer.</summary>
+    private async Task<int> RunProcessAsync(List<string> args, DateTime hardKillAtUtc, CancellationToken ct, Action<string>? onStderr = null, WarmPlan? next = null)
     {
         ProcessRunner proc;
         try
         {
-            proc = ProcessRunner.Start(_ffmpegPath, args, OnStderr);
+            proc = ProcessRunner.Start(_ffmpegPath, args, onStderr ?? OnStderr);
         }
         catch (Exception ex)
         {
@@ -801,19 +1340,41 @@ public sealed class FfmpegRestreamer : IDisposable
             return -1;
         }
 
+        return await RunStartedAsync(proc, new PrerollReader(proc.Stdout), new TsPacer(), hardKillAtUtc, ct, next).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs a started ffmpeg to completion (or hard kill), pumping its output into the buffer through
+    /// <paramref name="pacer"/>: a new one for a cold start, the previous run's for a warm start, whose timestamps
+    /// carry straight on. With <paramref name="next"/>, the program after this one is warmed up at its time.
+    /// </summary>
+    private async Task<int> RunStartedAsync(ProcessRunner proc, PrerollReader feed, TsPacer pacer, DateTime hardKillAtUtc, CancellationToken ct, WarmPlan? next = null)
+    {
         _current = proc;
         using (proc)
         {
-            var pacer = new TsPacer();
             _pacer = pacer;
             Volatile.Write(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
-            var pump = PumpAsync(proc.Stdout, pacer, ct);
+            var pump = PumpAsync(feed, pacer, ct);
+            var warming = false;
+            void WarmWhenDue()
+            {
+                if (next is not null && !warming && DateTime.UtcNow >= next.AtUtc)
+                {
+                    warming = true;
+                    DiscardWarm();
+                    // Off this loop: drawing a weather segment's screens is synchronous and can take seconds.
+                    var plan = next;
+                    _warmTask = Task.Run(() => WarmUpAsync(plan, ct), CancellationToken.None);
+                }
+            }
 
             // The deadline is evaluated against the wall clock in short steps rather than one long timer,
             // so a host whose timers drift cannot cut a program short.
             var exited = false;
             while (!exited && !ct.IsCancellationRequested)
             {
+                WarmWhenDue();
                 var remainingToKill = hardKillAtUtc - DateTime.UtcNow;
                 if (remainingToKill <= TimeSpan.Zero)
                 {
@@ -842,11 +1403,18 @@ public sealed class FfmpegRestreamer : IDisposable
             }
 
             // ffmpeg finishes encoding ahead of real time; the pump keeps releasing the buffered tail at the
-            // paced rate until the pipe is drained. Allow it to run up to the segment's hard deadline.
+            // paced rate until the pipe is drained. Allow it to run up to the segment's hard deadline. A run that
+            // finished cleanly but too soon for the warm-up time still gets its successor warmed while it drains.
             var drain = hardKillAtUtc + TimeSpan.FromSeconds(3) - DateTime.UtcNow;
             if (drain < TimeSpan.FromSeconds(1))
             {
                 drain = TimeSpan.FromSeconds(1);
+            }
+
+            if (exited && proc.ExitCode == 0 && next is not null && !warming && !ct.IsCancellationRequested)
+            {
+                next = next with { AtUtc = DateTime.MinValue };
+                WarmWhenDue();
             }
 
             try
@@ -875,21 +1443,12 @@ public sealed class FfmpegRestreamer : IDisposable
         return TimeSpan.FromSeconds(Math.Max(wall, _tsOffsetFloorSeconds));
     }
 
-    private async Task PumpAsync(Stream stdout, TsPacer pacer, CancellationToken ct)
+    private async Task PumpAsync(PrerollReader feed, TsPacer pacer, CancellationToken ct)
     {
-        var buf = new byte[32 * 1024];
-        var aligner = new TsAligner();
         try
         {
-            int n;
-            while ((n = await stdout.ReadAsync(buf.AsMemory(0, buf.Length), ct).ConfigureAwait(false)) > 0)
+            await foreach (var chunk in feed.ReadAllAsync(ct).ConfigureAwait(false))
             {
-                var chunk = aligner.Push(buf.AsSpan(0, n));
-                if (chunk.IsEmpty)
-                {
-                    continue;
-                }
-
                 await pacer.PaceAsync(chunk, ct).ConfigureAwait(false);
                 _buffer.Write(chunk.Span);
                 Volatile.Write(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
@@ -934,6 +1493,7 @@ public sealed class FfmpegRestreamer : IDisposable
     {
         _cts.Cancel();
         _current?.Kill();
+        DiscardWarm();
         try
         {
             _loop?.Wait(TimeSpan.FromSeconds(5));
