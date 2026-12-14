@@ -9,6 +9,14 @@
         "imageUrl":  "",
         "versions":  [
                          {
+                             "version":  "1.41.0.0",
+                             "changelog":  "Smoother program changes: the next program, or the next weather segment, now starts encoding 12 seconds before the change and takes over without a gap, so 4K and other demanding programs no longer stutter at the start. Weather channels: the music for each segment is mixed ahead into one track, and segment changes no longer freeze for several seconds, which could leave the music silent until you tuned away and back.",
+                             "targetAbi":  "12.0.0.0",
+                             "sourceUrl":  "https://github.com/jdaubert12/JellyStations/releases/download/v1.41.0.0/JellyStations_1.41.0.0.zip",
+                             "checksum":  "7e2d513e0f8c927e138d663d3381ad16",
+                             "timestamp":  "2026-12-14T19:18:36Z"
+                         },
+                         {
                              "version":  "1.40.0.0",
                              "changelog":  "New: a block\u0027s late-start setting has an Always let the previous program finish option. The program playing when the block is due plays out however long it has left, and the block then starts late and keeps its full length; the minutes allowance is ignored. The block still never pushes into the next block.",
                              "targetAbi":  "12.0.0.0",
