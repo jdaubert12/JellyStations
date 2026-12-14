@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$version = "1.41.0.0"
+$version = "1.41.1.0"
 $dll = Join-Path $root "src\Jellyfin.Plugin.JellyStations\bin\$Configuration\net10.0\Jellyfin.Plugin.JellyStations.dll"
 if (-not (Test-Path $dll)) { throw "Build first: $dll not found" }
 
@@ -27,7 +27,7 @@ $meta = @{
     version = $version
     targetAbi = "12.0.0.0"
     framework = "net10.0"
-    changelog = "Smoother program changes: the next program, or the next weather segment, now starts encoding 12 seconds before the change and takes over without a gap, so 4K and other demanding programs no longer stutter at the start. Weather channels: the music for each segment is mixed ahead into one track, and segment changes no longer freeze for several seconds, which could leave the music silent until you tuned away and back."
+    changelog = "Fixed: since 1.41.0.0 the sound could run ahead of the picture, by about a second and more after each program change, when a file's audio ends a little before its video. The sound of every program is now filled out with silence to the program's length."
     timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     status = "Active"
     autoUpdate = $true
