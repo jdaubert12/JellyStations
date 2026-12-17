@@ -232,10 +232,10 @@ public sealed partial class WeatherPainter
         }
     }
 
-    /// <summary>The kinds the radar picture tells apart: rain and snow on the live MRMS radar, rain, snow and ice on the HRRR forecast; one bar elsewhere.</summary>
+    /// <summary>The kinds the radar picture tells apart: rain, snow and ice on the live MRMS radar and the HRRR forecast; one bar elsewhere.</summary>
     public static IReadOnlyList<PrecipKind> LegendRows(string sourceId, WeatherScreenKind kind)
-        => kind == WeatherScreenKind.Radar && sourceId == MrmsSource.SourceId ? new[] { PrecipKind.Rain, PrecipKind.Snow }
-            : kind == WeatherScreenKind.ForecastRadar && sourceId == HrrrSource.SourceId ? new[] { PrecipKind.Rain, PrecipKind.Snow, PrecipKind.Ice }
+        => (kind == WeatherScreenKind.Radar && sourceId == MrmsSource.SourceId) || (kind == WeatherScreenKind.ForecastRadar && sourceId == HrrrSource.SourceId)
+            ? new[] { PrecipKind.Rain, PrecipKind.Snow, PrecipKind.Ice }
             : Array.Empty<PrecipKind>();
 
     private const float LegendBarWidth = 300f;

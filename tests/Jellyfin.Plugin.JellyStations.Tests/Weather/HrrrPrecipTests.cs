@@ -180,6 +180,30 @@ public class HrrrPrecipTests
     }
 
     [Fact]
+    public void LiveRadar_TakesIceFromTheModel_ButKeepsObservedSnow()
+    {
+        Assert.Equal(PrecipKind.Ice, MrmsSource.Combine(PrecipKind.Rain, PrecipKind.Ice));
+        Assert.Equal(PrecipKind.Ice, MrmsSource.Combine(PrecipKind.None, PrecipKind.Ice));
+        Assert.Equal(PrecipKind.Snow, MrmsSource.Combine(PrecipKind.Snow, PrecipKind.Ice));
+        Assert.Equal(PrecipKind.Rain, MrmsSource.Combine(PrecipKind.Rain, PrecipKind.Snow));
+        Assert.Equal(PrecipKind.Snow, MrmsSource.Combine(PrecipKind.Snow, PrecipKind.Rain));
+        Assert.Equal(PrecipKind.None, MrmsSource.Combine(PrecipKind.None, PrecipKind.Rain));
+    }
+
+    [Fact]
+    public void LiveRadar_AsksTheNewestRunsForTheNearestQuarterHour()
+    {
+        var c = HrrrPrecipSource.Candidates(new DateTime(2026, 12, 17, 15, 36, 0, DateTimeKind.Utc)).ToList();
+
+        Assert.Equal(HrrrPrecipSource.ValidAtRuns + 1, c.Count);
+        Assert.Equal((new DateTime(2026, 12, 17, 15, 0, 0, DateTimeKind.Utc), 30), c[0]);
+        Assert.Equal((new DateTime(2026, 12, 17, 14, 0, 0, DateTimeKind.Utc), 90), c[1]);
+        Assert.Equal((new DateTime(2026, 12, 17, 11, 0, 0, DateTimeKind.Utc), 270), c[^1]);
+        Assert.Equal(45, HrrrPrecipSource.Candidates(new DateTime(2026, 12, 17, 15, 42, 0, DateTimeKind.Utc)).First().Minute);
+        Assert.Equal(0, HrrrPrecipSource.Candidates(new DateTime(2026, 12, 17, 15, 6, 0, DateTimeKind.Utc)).First().Minute);
+    }
+
+    [Fact]
     public void IceRamp_IsPink()
     {
         for (var dbz = 11.0; dbz <= 60; dbz += 0.5)
@@ -192,7 +216,7 @@ public class HrrrPrecipTests
     [Fact]
     public void Legend_HasABarPerKindTheSourceTellsApart()
     {
-        Assert.Equal(new[] { PrecipKind.Rain, PrecipKind.Snow }, WeatherPainter.LegendRows(MrmsSource.SourceId, WeatherScreenKind.Radar));
+        Assert.Equal(new[] { PrecipKind.Rain, PrecipKind.Snow, PrecipKind.Ice }, WeatherPainter.LegendRows(MrmsSource.SourceId, WeatherScreenKind.Radar));
         Assert.Equal(new[] { PrecipKind.Rain, PrecipKind.Snow, PrecipKind.Ice }, WeatherPainter.LegendRows(HrrrSource.SourceId, WeatherScreenKind.ForecastRadar));
         Assert.Empty(WeatherPainter.LegendRows(RainViewerSource.SourceId, WeatherScreenKind.Radar));
     }

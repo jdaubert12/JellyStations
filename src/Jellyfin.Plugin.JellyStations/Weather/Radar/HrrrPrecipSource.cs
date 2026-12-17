@@ -90,13 +90,19 @@ public sealed class HrrrPrecipSource
     public static readonly IReadOnlyList<string> Fields = new[] { "CSNOW", "CICEP", "CFRZR", "CRAIN" };
 
     private const int KeepGrids = 48;
-    private const int KeepIndexes = 24;
+    private const int KeepIndexes = 32;
+
+    /// <summary>Runs older than this are not used for a time: a newer one is always up by then.</summary>
+    public const int ValidAtRuns = 4;
+
+    private static readonly TimeSpan MissingTtl = TimeSpan.FromMinutes(5);
 
     private readonly RadarHttp _http;
     private readonly ILogger<HrrrPrecipSource> _logger;
     private readonly object _lock = new();
     private readonly Dictionary<(DateTime Run, int Minute), HrrrPrecipGrid> _grids = new();
     private readonly Dictionary<string, (DateTime Fetched, string Text)> _indexes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTime> _missing = new(StringComparer.Ordinal);
 
     public HrrrPrecipSource(RadarHttp http, ILogger<HrrrPrecipSource> logger)
     {
@@ -170,6 +176,43 @@ public sealed class HrrrPrecipSource
         return (ranges, picks.Select(k => parts[k][3]).ToArray());
     }
 
+    /// <summary>
+    /// The runs and forecast minutes that describe a moment, best first: the run of that hour and the few before
+    /// it, each at the quarter hour nearest the moment. The newest is usually not published yet.
+    /// </summary>
+    public static IEnumerable<(DateTime Run, int Minute)> Candidates(DateTime validUtc)
+    {
+        var hour = new DateTime(validUtc.Year, validUtc.Month, validUtc.Day, validUtc.Hour, 0, 0, DateTimeKind.Utc);
+        for (var k = 0; k <= ValidAtRuns; k++)
+        {
+            var run = hour.AddHours(-k);
+            yield return (run, (int)Math.Round((validUtc - run).TotalMinutes / 15, MidpointRounding.AwayFromZero) * 15);
+        }
+    }
+
+    /// <summary>Rain, snow or ice at a moment, from the newest HRRR run that is published (<see cref="Candidates"/>); throws when none is.</summary>
+    public async Task<HrrrPrecipGrid> ValidAtAsync(DateTime validUtc, CancellationToken ct)
+    {
+        Exception? last = null;
+        foreach (var (run, minute) in Candidates(validUtc))
+        {
+            try
+            {
+                return await GridAsync(run, minute, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                last = ex;
+            }
+        }
+
+        throw new InvalidOperationException("No HRRR run is published for " + validUtc.ToString("HH:mm", CultureInfo.InvariantCulture) + " UTC" + (last is null ? string.Empty : ": " + last.Message), last);
+    }
+
     /// <summary>Rain, snow or ice for a forecast minute of a run; throws when the files are not up or cannot be read.</summary>
     public async Task<HrrrPrecipGrid> GridAsync(DateTime runUtc, int forecastMinute, CancellationToken ct)
     {
@@ -205,7 +248,8 @@ public sealed class HrrrPrecipSource
         return grid;
     }
 
-    // A file's .idx never changes once it is published, so it is kept; a missing one is asked for again next time.
+    // A file's .idx never changes once it is published, so it is kept; a missing one is not asked for again for a
+    // few minutes, since the live radar tries the newest run for every frame and that run is usually not up yet.
     private async Task<string> IndexAsync(string url, CancellationToken ct)
     {
         lock (_lock)
@@ -214,9 +258,32 @@ public sealed class HrrrPrecipSource
             {
                 return cached.Text;
             }
+
+            if (_missing.TryGetValue(url, out var since) && DateTime.UtcNow - since < MissingTtl)
+            {
+                throw new InvalidOperationException("HRRR index " + url + " was not there a moment ago");
+            }
         }
 
-        var text = System.Text.Encoding.ASCII.GetString(await _http.GetFileAsync(url, ct).ConfigureAwait(false));
+        string text;
+        try
+        {
+            text = System.Text.Encoding.ASCII.GetString(await _http.GetFileAsync(url, ct).ConfigureAwait(false));
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Forbidden)
+        {
+            lock (_lock)
+            {
+                _missing[url] = DateTime.UtcNow;
+                foreach (var old in _missing.Where(p => DateTime.UtcNow - p.Value >= MissingTtl).Select(p => p.Key).ToList())
+                {
+                    _missing.Remove(old);
+                }
+            }
+
+            throw;
+        }
+
         lock (_lock)
         {
             _indexes[url] = (DateTime.UtcNow, text);

@@ -708,8 +708,10 @@ Still open:
   against eccodes on a real file, which is the test fixture). Ice is freezing rain, sleet, or snow and
   rain at once, in pinks; the forecast legend has rain, snow and ice bars. Faint model echoes under
   11 dBZ are kept where a type says something is falling (HRRR's light snow is often that faint).
-- **Phase 3, ice on the live radar.** MRMS has no freezing rain or sleet code; Phase 2's decoder
-  could paint pink where the current HRRR hour says ice and MRMS says rain. Small after Phase 2.
+- **Phase 3, ice on the live radar — built 2026-12-17.** MRMS has no freezing rain or sleet code, so
+  each live frame also takes HRRR valid at the same moment (the newest published run, nearest quarter
+  hour; a missing .idx is not asked for again for five minutes) and paints ice where MRMS says rain or
+  nothing and HRRR says ice. MRMS snow stays snow. The live legend has rain, snow and ice bars.
 - Outside the US (RainViewer) stays rain-only: no free source has the type.
 
 Not planned: speech or a synthesized voice (the user asked for none; a local TTS could be a later

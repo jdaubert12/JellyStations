@@ -10,8 +10,10 @@ namespace Jellyfin.Plugin.JellyStations.Weather.Radar;
 /// raw NEXRAD composite (which 1.18 to 1.38 showed) it is quality controlled: ground clutter, birds and insects, wind
 /// farms and sun spikes, which speckle the raw composite around every radar on a dry day, are gone. The tile service
 /// draws it in its own colours, so they are swapped for <see cref="RadarColours"/>, which the legend and the HRRR forecast use too.
-/// Each echo is painted as rain or snow by MRMS's own precipitation flag for the same time (<see cref="PrecipTypeSource"/>);
-/// when that cannot be had the frame is painted as rain and marked provisional, so it is fetched again.
+/// Each echo is painted as rain or snow by MRMS's own precipitation flag for the same time (<see cref="PrecipTypeSource"/>).
+/// MRMS has no freezing rain or sleet, so where it says rain and the HRRR model valid at the same time says ice
+/// (<see cref="HrrrPrecipSource.ValidAtAsync"/>) the echo is painted as ice. When either cannot be had the frame is
+/// painted without it and marked provisional, so it is fetched again.
 /// </summary>
 public sealed class MrmsSource : IRadarSource
 {
@@ -26,12 +28,14 @@ public sealed class MrmsSource : IRadarSource
 
     private readonly RadarHttp _http;
     private readonly PrecipTypeSource _types;
+    private readonly HrrrPrecipSource _model;
     private readonly ILogger<MrmsSource> _logger;
 
-    public MrmsSource(RadarHttp http, PrecipTypeSource types, ILogger<MrmsSource> logger)
+    public MrmsSource(RadarHttp http, PrecipTypeSource types, HrrrPrecipSource model, ILogger<MrmsSource> logger)
     {
         _http = http;
         _types = types;
+        _model = model;
         _logger = logger;
     }
 
@@ -39,7 +43,7 @@ public sealed class MrmsSource : IRadarSource
 
     public string Name => "NOAA MRMS via Iowa Environmental Mesonet";
 
-    public string Attribution => "Radar: NOAA MRMS, Iowa Environmental Mesonet";
+    public string Attribution => "Radar: NOAA MRMS, Iowa Environmental Mesonet; ice: NOAA HRRR";
 
     public TimeSpan FrameStep => Step;
 
@@ -85,12 +89,26 @@ public sealed class MrmsSource : IRadarSource
             _logger.LogDebug(ex, "JellyStations radar: no rain or snow for MRMS {Time}; painting it all as rain for now", timeUtc);
         }
 
+        HrrrPrecipGrid? model = null;
+        try
+        {
+            model = await _model.ValidAtAsync(timeUtc, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "JellyStations radar: no HRRR ice for MRMS {Time}; leaving it out for now", timeUtc);
+        }
+
         var (png, lastError) = await _http.StitchTilesAsync(
             viewport,
             (x, y) => TileUrl(timeUtc, viewport.DataZoom, x, y),
             (ex, x, y) => _logger.LogDebug(ex, "JellyStations radar: MRMS tile {Time} {Z}/{X}/{Y} failed", timeUtc, viewport.DataZoom, x, y),
             ct,
-            bitmap => Recolour(bitmap, types is null ? null : RadarColours.KindsFor(viewport, types.At))).ConfigureAwait(false);
+            bitmap => Recolour(bitmap, types is null && model is null ? null : RadarColours.KindsFor(viewport, (lat, lon) => Combine(types?.At(lat, lon) ?? PrecipKind.None, model?.At(lat, lon) ?? PrecipKind.None)))).ConfigureAwait(false);
 
         // A frame is cached for the whole loop, so one with a hole in it is refused and asked for again next time.
         if (png is null || lastError is not null)
@@ -98,8 +116,15 @@ public sealed class MrmsSource : IRadarSource
             throw new InvalidOperationException("An MRMS tile could not be fetched for " + timeUtc.ToString("HH:mm", CultureInfo.InvariantCulture) + " UTC" + (lastError is null ? string.Empty : ": " + lastError.Message), lastError);
         }
 
-        return new RadarOverlay(png, Provisional: types is null);
+        return new RadarOverlay(png, Provisional: types is null || model is null);
     }
+
+    /// <summary>
+    /// The kind to paint from what MRMS observed and what HRRR says for the same moment: MRMS decides rain or snow,
+    /// and HRRR's ice (freezing rain, sleet or a mix), which MRMS cannot tell, replaces rain or an unflagged echo.
+    /// </summary>
+    public static PrecipKind Combine(PrecipKind observed, PrecipKind model)
+        => observed != PrecipKind.Snow && model == PrecipKind.Ice ? PrecipKind.Ice : observed;
 
     /// <summary>
     /// Repaints the tile service's MRMS colours in <see cref="RadarColours"/> of the same reflectivity, in the snow

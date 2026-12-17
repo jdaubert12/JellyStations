@@ -76,7 +76,7 @@ public class RadarTests
 
     // ---- MRMS ---------------------------------------------------------------------------------
 
-    private static MrmsSource Mrms() => new(null!, null!, NullLogger<MrmsSource>.Instance);
+    private static MrmsSource Mrms() => new(null!, null!, null!, NullLogger<MrmsSource>.Instance);
 
     [Fact]
     public void Mrms_CoversTheLower48_NotTokyoOrHonolulu()
