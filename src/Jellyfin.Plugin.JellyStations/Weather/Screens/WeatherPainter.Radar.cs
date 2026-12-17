@@ -25,12 +25,9 @@ public sealed record RadarPalette(SKColor Water, SKColor Land, SKColor CountryLi
 /// <summary>The radar screen: the base map in the theme's colours, the frame's radar overlay, the place, nearby towns, a legend and the frame clock.</summary>
 public sealed partial class WeatherPainter
 {
-    /// <summary>The reflectivity ramp the legend shows, light to heavy (the NWS palette both sources use).</summary>
+    /// <summary>The reflectivity ramp the legend shows, light to heavy, sampled from the colours the radar is painted in.</summary>
     private static readonly SKColor[] LegendColors =
-    {
-        new(0x04, 0xE9, 0xE7), new(0x01, 0x9F, 0xF4), new(0x02, 0xFD, 0x02), new(0x00, 0x8E, 0x00), new(0xFD, 0xF8, 0x02),
-        new(0xFD, 0x95, 0x00), new(0xFD, 0x00, 0x00), new(0xBC, 0x00, 0x00), new(0xF8, 0x00, 0xFD)
-    };
+        new[] { 11, 21.5, 32, 41, 46, 50, 57, 66 }.Select(RadarColours.At).ToArray();
 
     private void Radar(Ctx x)
     {
@@ -59,8 +56,6 @@ public sealed partial class WeatherPainter
 
         FillLayer(x, map.Land, viewport, originX, originY, bounds, pal.Land);
         FillLayer(x, map.Lakes, viewport, originX, originY, bounds, pal.Water);
-        StrokeLayer(x, map.StateBorders, viewport, originX, originY, bounds, pal.StateLine, 1.5f);
-        StrokeLayer(x, map.CountryBorders, viewport, originX, originY, bounds, pal.CountryLine, 2.5f);
 
         if (File.Exists(frame.OverlayPath))
         {
@@ -78,6 +73,17 @@ public sealed partial class WeatherPainter
                 // A frame that cannot be decoded leaves the map bare; the next fetch replaces it.
             }
         }
+
+        // Coasts and borders go over the radar, each on a thin dark edge, so the land still shows under a wide band of rain or snow.
+        var halo = pal.Halo.WithAlpha(0x90);
+        StrokeLayer(x, map.Land, viewport, originX, originY, bounds, halo, 3.5f);
+        StrokeLayer(x, map.Lakes, viewport, originX, originY, bounds, halo, 3.5f);
+        StrokeLayer(x, map.StateBorders, viewport, originX, originY, bounds, halo, 3.5f);
+        StrokeLayer(x, map.CountryBorders, viewport, originX, originY, bounds, halo, 4.5f);
+        StrokeLayer(x, map.Land, viewport, originX, originY, bounds, pal.CountryLine, 1.5f);
+        StrokeLayer(x, map.Lakes, viewport, originX, originY, bounds, pal.CountryLine, 1.5f);
+        StrokeLayer(x, map.StateBorders, viewport, originX, originY, bounds, pal.StateLine, 1.5f);
+        StrokeLayer(x, map.CountryBorders, viewport, originX, originY, bounds, pal.CountryLine, 2.5f);
 
         var taken = new List<SKRect>();
         var (mx, my) = viewport.Project(place.Location.Latitude, place.Location.Longitude);

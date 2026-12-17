@@ -9,7 +9,7 @@ namespace Jellyfin.Plugin.JellyStations.Weather.Radar;
 /// serves it: slippy-map tiles named by absolute time, every two minutes. Every NEXRAD site feeds it, but unlike the
 /// raw NEXRAD composite (which 1.18 to 1.38 showed) it is quality controlled: ground clutter, birds and insects, wind
 /// farms and sun spikes, which speckle the raw composite around every radar on a dry day, are gone. The tile service
-/// draws it in its own colours, so they are swapped for the NEXRAD ramp the legend and the HRRR forecast use.
+/// draws it in its own colours, so they are swapped for <see cref="RadarColours"/>, which the legend and the HRRR forecast use too.
 /// </summary>
 public sealed class MrmsSource : IRadarSource
 {
@@ -83,23 +83,10 @@ public sealed class MrmsSource : IRadarSource
         return png;
     }
 
-    /// <summary>Repaints the tile service's MRMS colours in the NEXRAD colours of the same reflectivity; anything else is left as it is.</summary>
-    public static void Recolour(SKBitmap bitmap)
-    {
-        var pixels = bitmap.Pixels;
-        for (var i = 0; i < pixels.Length; i++)
-        {
-            var p = pixels[i];
-            if (p.Alpha == 0xFF && Ramp.TryGetValue((uint)p & 0xFFFFFF, out var rgb))
-            {
-                pixels[i] = new SKColor(0xFF000000 | rgb);
-            }
-        }
+    /// <summary>Repaints the tile service's MRMS colours in <see cref="RadarColours"/> of the same reflectivity; anything else is left as it is.</summary>
+    public static void Recolour(SKBitmap bitmap) => RadarColours.Repaint(bitmap, Ramp);
 
-        bitmap.Pixels = pixels;
-    }
-
-    // Both ramps are the Mesonet's published lookup tables (GIS/rasters.php, mrms_lcref and composite_n0q),
+    // The Mesonet's published mrms_lcref lookup table (GIS/rasters.php),
     // 11 dBZ to 80 dBZ in half-dBZ steps. MRMS is transparent below that.
     private static readonly uint[] MrmsRamp =
     {
@@ -119,23 +106,5 @@ public sealed class MrmsSource : IRadarSource
         0xC0C0C0, 0xB9B9B9, 0xB3B3B3, 0xACACAC, 0xA6A6A6, 0xA0A0A0, 0x999999, 0x939393, 0x8D8D8D
     };
 
-    private static readonly uint[] NexradRamp =
-    {
-        0x4A76AE, 0x4D7DB2, 0x4F84B6, 0x518BBB, 0x5699C3, 0x599FC7, 0x5BA6CB, 0x5EADCF, 0x60B4D4, 0x62BBD8,
-        0x65C2DC, 0x67C9E0, 0x6AD0E4, 0x6FD6E8, 0x68D6D7, 0x59D6B3, 0x52D6A2, 0x4BD690, 0x43D67E, 0x3CD66D,
-        0x35D65B, 0x11D518, 0x11D117, 0x10CD17, 0x10C816, 0x10C416, 0x0FBC15, 0x0FB714, 0x0EB314, 0x0EAF13,
-        0x0EAB13, 0x0DA612, 0x0DA212, 0x0D9E11, 0x0C9911, 0x0C9510, 0x0C9110, 0x0B880F, 0x0B840E, 0x0A800E,
-        0x0A7C0D, 0x0A770D, 0x09730C, 0x096F0C, 0x096B0B, 0x08660B, 0x08620A, 0x095E09, 0x327308, 0x467D08,
-        0x5B8807, 0x6F9207, 0x849D06, 0x98A806, 0xADB205, 0xC1BD05, 0xD6C704, 0xEAD204, 0xFFE200, 0xFFD800,
-        0xFFD300, 0xFFCE00, 0xFFC900, 0xFFC400, 0xFFC000, 0xFFBB00, 0xFFB600, 0xFFB100, 0xFFAC00, 0xFFA700,
-        0xFFA200, 0xFF9900, 0xFF9400, 0xFF8F00, 0xFF8A00, 0xFF8500, 0xFF8000, 0xFF0000, 0xF80000, 0xF10000,
-        0xEA0000, 0xE30000, 0xD50000, 0xCD0000, 0xC60000, 0xBF0000, 0xB80000, 0xB10000, 0xAA0000, 0xA30000,
-        0x9B0000, 0x940000, 0x8D0000, 0x7F0000, 0x780000, 0x710000, 0xFFFFFF, 0xFFF5FF, 0xFFEAFF, 0xFFDFFF,
-        0xFFD4FF, 0xFFC9FF, 0xFFBEFF, 0xFFB3FF, 0xFF9DFF, 0xFF92FF, 0xFF75FF, 0xFC6BFD, 0xF960FA, 0xF656F7,
-        0xF34BF4, 0xF040F1, 0xED36EF, 0xEA2BEC, 0xE720E9, 0xE10BE3, 0xB200FF, 0xAC00FC, 0xA400F7, 0x9B00F4,
-        0x9300EF, 0x8800EA, 0x8300E8, 0x7900E2, 0x7200DD, 0x6900DB, 0x05ECF0, 0x05EBF0, 0x05EAF0, 0x05DDE0,
-        0x05DCE0, 0x05DBE0, 0x05CDD0, 0x05CCD0, 0x04BDC0, 0x04BCC0, 0x04BBC0, 0x04AEB0, 0x04ADB0
-    };
-
-    private static readonly Dictionary<uint, uint> Ramp = MrmsRamp.Zip(NexradRamp).ToDictionary(p => p.First, p => p.Second);
+    private static readonly Dictionary<uint, uint> Ramp = MrmsRamp.Zip(RadarColours.Ramp).ToDictionary(p => p.First, p => p.Second);
 }

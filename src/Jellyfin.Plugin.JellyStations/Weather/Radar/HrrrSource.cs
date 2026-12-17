@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using Microsoft.Extensions.Logging;
+using SkiaSharp;
 
 namespace Jellyfin.Plugin.JellyStations.Weather.Radar;
 
@@ -118,9 +119,13 @@ public sealed class HrrrSource : IForecastRadarSource
             viewport,
             (x, y) => TileUrl(runUtc, forecastMinute, viewport.DataZoom, x, y),
             (ex, x, y) => _logger.LogDebug(ex, "JellyStations radar: HRRR tile {Layer} {Z}/{X}/{Y} failed", LayerName(runUtc, forecastMinute), viewport.DataZoom, x, y),
-            ct).ConfigureAwait(false);
+            ct,
+            Recolour).ConfigureAwait(false);
         return png ?? throw new InvalidOperationException("No HRRR tile could be fetched for forecast minute " + forecastMinute + (lastError is null ? string.Empty : ": " + lastError.Message));
     }
+
+    /// <summary>Repaints the tile service's composite_n0q colours in <see cref="RadarColours"/>, dropping the echoes too light to show on the live radar.</summary>
+    public static void Recolour(SKBitmap bitmap) => RadarColours.Repaint(bitmap, RadarColours.FromN0q);
 
     private async Task<bool> ExistsAsync(string url, CancellationToken ct)
     {

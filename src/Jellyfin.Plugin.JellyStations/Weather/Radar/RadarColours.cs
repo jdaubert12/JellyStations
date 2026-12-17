@@ -1,0 +1,109 @@
+using SkiaSharp;
+
+namespace Jellyfin.Plugin.JellyStations.Weather.Radar;
+
+/// <summary>
+/// The colours every US radar picture is painted in, so the live loop, the forecast and the legend read alike.
+/// It is the NWS NEXRAD ramp except at the light end: there the NWS colours are steel blue and pale cyan, which on
+/// television reads as snow, so light rain is a soft green that deepens into the ramp's green at 21 dBZ.
+/// The radar is reflectivity only: rain and snow are painted alike, by how strong the echo is.
+/// </summary>
+public static class RadarColours
+{
+    // 11 to 21 dBZ.
+    private static readonly uint[] LightRain =
+    {
+        0x86CF8A, 0x82CF88, 0x7ED085, 0x7AD083, 0x76D081, 0x72D17E, 0x6ED17C, 0x6AD17A, 0x66D277, 0x62D275,
+        0x5ED272, 0x59D370, 0x55D36E, 0x51D46B, 0x4DD469, 0x49D467, 0x45D564, 0x41D562, 0x3DD560, 0x39D65D,
+        0x35D65B
+    };
+
+
+    // The Mesonet's published composite_n0q table (GIS/rasters.php), 11 dBZ to 80 dBZ in half-dBZ steps.
+    private static readonly uint[] NexradRamp =
+    {
+        0x4A76AE, 0x4D7DB2, 0x4F84B6, 0x518BBB, 0x5699C3, 0x599FC7, 0x5BA6CB, 0x5EADCF, 0x60B4D4, 0x62BBD8,
+        0x65C2DC, 0x67C9E0, 0x6AD0E4, 0x6FD6E8, 0x68D6D7, 0x59D6B3, 0x52D6A2, 0x4BD690, 0x43D67E, 0x3CD66D,
+        0x35D65B, 0x11D518, 0x11D117, 0x10CD17, 0x10C816, 0x10C416, 0x0FBC15, 0x0FB714, 0x0EB314, 0x0EAF13,
+        0x0EAB13, 0x0DA612, 0x0DA212, 0x0D9E11, 0x0C9911, 0x0C9510, 0x0C9110, 0x0B880F, 0x0B840E, 0x0A800E,
+        0x0A7C0D, 0x0A770D, 0x09730C, 0x096F0C, 0x096B0B, 0x08660B, 0x08620A, 0x095E09, 0x327308, 0x467D08,
+        0x5B8807, 0x6F9207, 0x849D06, 0x98A806, 0xADB205, 0xC1BD05, 0xD6C704, 0xEAD204, 0xFFE200, 0xFFD800,
+        0xFFD300, 0xFFCE00, 0xFFC900, 0xFFC400, 0xFFC000, 0xFFBB00, 0xFFB600, 0xFFB100, 0xFFAC00, 0xFFA700,
+        0xFFA200, 0xFF9900, 0xFF9400, 0xFF8F00, 0xFF8A00, 0xFF8500, 0xFF8000, 0xFF0000, 0xF80000, 0xF10000,
+        0xEA0000, 0xE30000, 0xD50000, 0xCD0000, 0xC60000, 0xBF0000, 0xB80000, 0xB10000, 0xAA0000, 0xA30000,
+        0x9B0000, 0x940000, 0x8D0000, 0x7F0000, 0x780000, 0x710000, 0xFFFFFF, 0xFFF5FF, 0xFFEAFF, 0xFFDFFF,
+        0xFFD4FF, 0xFFC9FF, 0xFFBEFF, 0xFFB3FF, 0xFF9DFF, 0xFF92FF, 0xFF75FF, 0xFC6BFD, 0xF960FA, 0xF656F7,
+        0xF34BF4, 0xF040F1, 0xED36EF, 0xEA2BEC, 0xE720E9, 0xE10BE3, 0xB200FF, 0xAC00FC, 0xA400F7, 0x9B00F4,
+        0x9300EF, 0x8800EA, 0x8300E8, 0x7900E2, 0x7200DD, 0x6900DB, 0x05ECF0, 0x05EBF0, 0x05EAF0, 0x05DDE0,
+        0x05DCE0, 0x05DBE0, 0x05CDD0, 0x05CCD0, 0x04BDC0, 0x04BCC0, 0x04BBC0, 0x04AEB0, 0x04ADB0
+    };
+
+    // The same table from -32 dBZ to 10.5 dBZ.
+    private static readonly uint[] N0qBelowFirst =
+    {
+        0x85718F, 0x85728F, 0x86738D, 0x87758B, 0x87768B, 0x887789, 0x897987, 0x897A87, 0x8A7B85, 0x8B7D84,
+        0x8B7E84, 0x8C7F82, 0x8D8180, 0x8D8280, 0x8E837E, 0x8F847C, 0x8F857C, 0x90877B, 0x918879, 0x918979,
+        0x928B77, 0x938D75, 0x969153, 0x989457, 0x9B975B, 0x9D9A60, 0xA09D64, 0xA3A068, 0xA5A36D, 0xA8A671,
+        0xAAA976, 0xADAC7A, 0xB0AF7E, 0xB2B283, 0xB7B88C, 0xBABB90, 0xBDBE94, 0xBFC199, 0xC2C49D, 0xC4C7A2,
+        0xC7CAA6, 0xCACDAA, 0xCCD0AF, 0xD2D4B4, 0xCFD2B4, 0xC9CCB4, 0xC6C9B4, 0xC3C7B4, 0xC0C4B4, 0xBDC1B4,
+        0xB9BEB4, 0xB6BBB4, 0xB3B9B4, 0xB0B6B4, 0xADB3B4, 0xAAB0B4, 0xA4ABB4, 0xA0A8B4, 0x9DA5B4, 0x9AA2B4,
+        0x97A0B4, 0x949DB4, 0x919AB4, 0x949BB5, 0x9098B4, 0x8C95B3, 0x8892B2, 0x808CB0, 0x7C89AF, 0x7886AE,
+        0x7483AC, 0x7080AB, 0x6C7DAA, 0x6779A9, 0x6376A8, 0x5F73A7, 0x5B70A6, 0x576DA4, 0x4F67A2, 0x4B64A1,
+        0x4761A0, 0x435E9F, 0x415B9E, 0x4361A2, 0x4568A6, 0x486FAA
+    };
+
+    /// <summary>Lightest echo painted at all; the live mosaic is transparent below it.</summary>
+    public const double FirstDbz = 11;
+
+    /// <summary>The ramp from <see cref="FirstDbz"/> to 80 dBZ in half-dBZ steps.</summary>
+    public static readonly uint[] Ramp = BuildRamp();
+
+    /// <summary>The colour of a reflectivity, clamped to the ramp.</summary>
+    public static SKColor At(double dbz)
+    {
+        var i = (int)Math.Round((dbz - FirstDbz) * 2);
+        return new SKColor(0xFF000000 | Ramp[Math.Clamp(i, 0, Ramp.Length - 1)]);
+    }
+
+    /// <summary>Swaps every opaque pixel whose colour is a key of <paramref name="map"/>; a value of 0 makes it transparent.</summary>
+    public static void Repaint(SKBitmap bitmap, IReadOnlyDictionary<uint, uint> map)
+    {
+        var pixels = bitmap.Pixels;
+        for (var i = 0; i < pixels.Length; i++)
+        {
+            var p = pixels[i];
+            if (p.Alpha == 0xFF && map.TryGetValue((uint)p & 0xFFFFFF, out var rgb))
+            {
+                pixels[i] = rgb == 0 ? SKColors.Transparent : new SKColor(0xFF000000 | rgb);
+            }
+        }
+
+        bitmap.Pixels = pixels;
+    }
+
+    /// <summary>The Mesonet's composite_n0q colours (its NEXRAD and HRRR tiles) mapped onto <see cref="Ramp"/>; echoes below <see cref="FirstDbz"/>, a grey-blue haze, are dropped.</summary>
+    public static readonly IReadOnlyDictionary<uint, uint> FromN0q = BuildFromN0q();
+
+    private static uint[] BuildRamp()
+    {
+        var ramp = (uint[])NexradRamp.Clone();
+        Array.Copy(LightRain, ramp, LightRain.Length);
+        return ramp;
+    }
+
+    private static Dictionary<uint, uint> BuildFromN0q()
+    {
+        var map = new Dictionary<uint, uint>();
+        foreach (var c in N0qBelowFirst)
+        {
+            map[c] = 0;
+        }
+
+        for (var i = 0; i < NexradRamp.Length; i++)
+        {
+            map[NexradRamp[i]] = Ramp[i];
+        }
+
+        return map;
+    }
+}

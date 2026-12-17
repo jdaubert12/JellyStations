@@ -112,7 +112,7 @@ public class RadarTests
     }
 
     [Fact]
-    public void Mrms_IsRepaintedInTheNexradColours()
+    public void Mrms_IsRepaintedInTheStationColours_LightRainGreen()
     {
         using var bitmap = new SKBitmap(5, 1, SKColorType.Rgba8888, SKAlphaType.Premul);
         bitmap.SetPixel(0, 0, SKColors.Transparent);
@@ -124,10 +124,38 @@ public class RadarTests
         MrmsSource.Recolour(bitmap);
 
         Assert.Equal(0, bitmap.GetPixel(0, 0).Alpha);
-        Assert.Equal(new SKColor(79, 132, 182), bitmap.GetPixel(1, 0));
+        Assert.Equal(new SKColor(126, 208, 133), bitmap.GetPixel(1, 0));
         Assert.Equal(new SKColor(9, 115, 12), bitmap.GetPixel(2, 0));
         Assert.Equal(new SKColor(213, 0, 0), bitmap.GetPixel(3, 0));
         Assert.Equal(new SKColor(1, 2, 3), bitmap.GetPixel(4, 0));
+    }
+
+    [Fact]
+    public void Hrrr_DropsTheHazeBelowTheLiveRadar_AndPaintsLightRainGreen()
+    {
+        using var bitmap = new SKBitmap(4, 1, SKColorType.Rgba8888, SKAlphaType.Premul);
+        bitmap.SetPixel(0, 0, new SKColor(124, 137, 175)); // 2 dBZ, grey-blue
+        bitmap.SetPixel(1, 0, new SKColor(0x4F, 0x84, 0xB6)); // 12 dBZ, steel blue
+        bitmap.SetPixel(2, 0, new SKColor(0x09, 0x73, 0x0C)); // 32 dBZ
+        bitmap.SetPixel(3, 0, new SKColor(1, 2, 3)); // not a ramp colour
+
+        HrrrSource.Recolour(bitmap);
+
+        Assert.Equal(0, bitmap.GetPixel(0, 0).Alpha);
+        Assert.Equal(new SKColor(126, 208, 133), bitmap.GetPixel(1, 0));
+        Assert.Equal(new SKColor(9, 115, 12), bitmap.GetPixel(2, 0));
+        Assert.Equal(new SKColor(1, 2, 3), bitmap.GetPixel(3, 0));
+    }
+
+    [Fact]
+    public void RadarColours_LightEndIsGreen_NotBlue()
+    {
+        Assert.Equal(139, RadarColours.Ramp.Length);
+        for (var dbz = 11.0; dbz < 21.5; dbz += 0.5)
+        {
+            var c = RadarColours.At(dbz);
+            Assert.True(c.Green > c.Blue && c.Green > c.Red, dbz + " dBZ is " + c);
+        }
     }
 
     // ---- RainViewer ----------------------------------------------------------------------------
