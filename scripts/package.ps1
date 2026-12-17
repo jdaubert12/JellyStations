@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$version = "1.42.0.0"
+$version = "1.43.0.0"
 $dll = Join-Path $root "src\Jellyfin.Plugin.JellyStations\bin\$Configuration\net10.0\Jellyfin.Plugin.JellyStations.dll"
 if (-not (Test-Path $dll)) { throw "Build first: $dll not found" }
 
@@ -27,7 +27,7 @@ $meta = @{
     version = $version
     targetAbi = "12.0.0.0"
     framework = "net10.0"
-    changelog = "Weather radar: snow now looks different from rain. On the live US radar each echo is painted as rain (greens) or snow (blues) from NOAA's precipitation type, with a rain bar and a snow bar in the legend. Light rain is green instead of the pale blue that looked like snow, the forecast radar drops a faint grey-blue haze, and coastlines and state and country borders are drawn over the radar so the land shows under a wide band of rain or snow."
+    changelog = "Weather radar: ice. The forecast radar now shows rain, snow and ice (freezing rain, sleet or a wintry mix) from NOAA's HRRR model, and the live radar paints ice in pink where the radar sees rain and HRRR says it is freezing. Both legends have rain, snow and ice bars. Fixed: the forecast radar could find no run and show nothing when the Iowa Mesonet fell several hours behind; it now looks back eight hours."
     timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     status = "Active"
     autoUpdate = $true
