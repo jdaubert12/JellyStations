@@ -90,7 +90,7 @@ public sealed class MrmsSource : IRadarSource
             (x, y) => TileUrl(timeUtc, viewport.DataZoom, x, y),
             (ex, x, y) => _logger.LogDebug(ex, "JellyStations radar: MRMS tile {Time} {Z}/{X}/{Y} failed", timeUtc, viewport.DataZoom, x, y),
             ct,
-            bitmap => Recolour(bitmap, types is null ? null : KindsFor(viewport, types))).ConfigureAwait(false);
+            bitmap => Recolour(bitmap, types is null ? null : RadarColours.KindsFor(viewport, types.At))).ConfigureAwait(false);
 
         // A frame is cached for the whole loop, so one with a hole in it is refused and asked for again next time.
         if (png is null || lastError is not null)
@@ -101,47 +101,11 @@ public sealed class MrmsSource : IRadarSource
         return new RadarOverlay(png, Provisional: types is null);
     }
 
-    /// <summary>The rain or snow under each pixel of the window's data image.</summary>
-    public static Func<int, int, PrecipKind> KindsFor(RadarViewport viewport, PrecipTypeGrid types)
-    {
-        var (cx, cy) = WebMercator.ToWorld(viewport.Latitude, viewport.Longitude, viewport.DataZoom);
-        var left = cx - (viewport.DataWidth / 2.0);
-        var top = cy - (viewport.DataHeight / 2.0);
-        var lons = new double[viewport.DataWidth];
-        var lats = new double[viewport.DataHeight];
-        for (var x = 0; x < lons.Length; x++)
-        {
-            lons[x] = WebMercator.FromWorld(left + x + 0.5, top, viewport.DataZoom).Longitude;
-        }
-
-        for (var y = 0; y < lats.Length; y++)
-        {
-            lats[y] = WebMercator.FromWorld(left, top + y + 0.5, viewport.DataZoom).Latitude;
-        }
-
-        return (x, y) => x < lons.Length && y < lats.Length ? types.At(lats[y], lons[x]) : PrecipKind.None;
-    }
-
     /// <summary>
     /// Repaints the tile service's MRMS colours in <see cref="RadarColours"/> of the same reflectivity, in the snow
     /// ramp where <paramref name="kindAt"/> says snow and the rain ramp everywhere else; anything else is left as it is.
     /// </summary>
-    public static void Recolour(SKBitmap bitmap, Func<int, int, PrecipKind>? kindAt = null)
-    {
-        var pixels = bitmap.Pixels;
-        var width = bitmap.Width;
-        for (var i = 0; i < pixels.Length; i++)
-        {
-            var p = pixels[i];
-            if (p.Alpha == 0xFF && Index.TryGetValue((uint)p & 0xFFFFFF, out var step))
-            {
-                var snow = kindAt is not null && kindAt(i % width, i / width) == PrecipKind.Snow;
-                pixels[i] = new SKColor(0xFF000000 | (snow ? RadarColours.SnowRamp : RadarColours.Ramp)[step]);
-            }
-        }
-
-        bitmap.Pixels = pixels;
-    }
+    public static void Recolour(SKBitmap bitmap, Func<int, int, PrecipKind>? kindAt = null) => RadarColours.Repaint(bitmap, Index, kindAt);
 
     // The Mesonet's published mrms_lcref lookup table (GIS/rasters.php),
     // 11 dBZ to 80 dBZ in half-dBZ steps. MRMS is transparent below that.

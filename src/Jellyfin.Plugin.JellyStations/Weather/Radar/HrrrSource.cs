@@ -23,33 +23,41 @@ public interface IForecastRadarSource
     Task<DateTime?> LatestRunAsync(DateTime nowUtc, CancellationToken ct);
 
     /// <summary>A transparent PNG of the window for one forecast minute of a run.</summary>
-    Task<byte[]> FetchOverlayAsync(RadarViewport viewport, DateTime runUtc, int forecastMinute, CancellationToken ct);
+    Task<RadarOverlay> FetchOverlayAsync(RadarViewport viewport, DateTime runUtc, int forecastMinute, CancellationToken ct);
 }
 
 /// <summary>
 /// NOAA's HRRR model (hourly runs, 15-minute forecast reflectivity out to 18 hours) as the Iowa Environmental
 /// Mesonet serves it: slippy-map tiles named by run and forecast minute. The tile service answers 503 for a run
 /// it does not have yet, which is how the newest run is found. Contiguous United States only.
+/// Each echo is painted as rain, snow or ice by the same run's categorical precipitation (<see cref="HrrrPrecipSource"/>);
+/// when that cannot be had yet the frame is painted as rain and marked provisional, so it is fetched again.
 /// </summary>
 public sealed class HrrrSource : IForecastRadarSource
 {
     public const string SourceId = "hrrr";
     private const string TileBase = "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/";
 
-    /// <summary>A run is usually published about 50 minutes after its hour; this is how many hours back the probe looks.</summary>
-    public const int ProbeHours = 4;
+    /// <summary>
+    /// How many hours back the probe looks. A run is usually published about 50 minutes after its hour, but the
+    /// Mesonet sometimes falls behind or skips runs: on 2026-12-17 at 15:12 UTC its newest was 10 UTC and 09 UTC was
+    /// missing, so four hours found nothing. An eight-hour-old run still forecasts ten hours ahead.
+    /// </summary>
+    public const int ProbeHours = 8;
 
     private static readonly TimeSpan RunCacheTtl = TimeSpan.FromMinutes(10);
 
     private readonly RadarHttp _http;
+    private readonly HrrrPrecipSource _types;
     private readonly ILogger<HrrrSource> _logger;
     private readonly object _lock = new();
     private DateTime? _run;
     private DateTime _runCheckedUtc;
 
-    public HrrrSource(RadarHttp http, ILogger<HrrrSource> logger)
+    public HrrrSource(RadarHttp http, HrrrPrecipSource types, ILogger<HrrrSource> logger)
     {
         _http = http;
+        _types = types;
         _logger = logger;
     }
 
@@ -113,19 +121,36 @@ public sealed class HrrrSource : IForecastRadarSource
         }
     }
 
-    public async Task<byte[]> FetchOverlayAsync(RadarViewport viewport, DateTime runUtc, int forecastMinute, CancellationToken ct)
+    public async Task<RadarOverlay> FetchOverlayAsync(RadarViewport viewport, DateTime runUtc, int forecastMinute, CancellationToken ct)
     {
+        HrrrPrecipGrid? types = null;
+        try
+        {
+            types = await _types.GridAsync(runUtc, forecastMinute, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "JellyStations forecast radar: no rain, snow or ice for minute {Minute} of the {Run:HH:mm} HRRR run; painting it as rain for now", forecastMinute, runUtc);
+        }
+
         var (png, lastError) = await _http.StitchTilesAsync(
             viewport,
             (x, y) => TileUrl(runUtc, forecastMinute, viewport.DataZoom, x, y),
             (ex, x, y) => _logger.LogDebug(ex, "JellyStations radar: HRRR tile {Layer} {Z}/{X}/{Y} failed", LayerName(runUtc, forecastMinute), viewport.DataZoom, x, y),
             ct,
-            Recolour).ConfigureAwait(false);
-        return png ?? throw new InvalidOperationException("No HRRR tile could be fetched for forecast minute " + forecastMinute + (lastError is null ? string.Empty : ": " + lastError.Message));
+            bitmap => Recolour(bitmap, types is null ? null : RadarColours.KindsFor(viewport, types.At))).ConfigureAwait(false);
+        return new RadarOverlay(png ?? throw new InvalidOperationException("No HRRR tile could be fetched for forecast minute " + forecastMinute + (lastError is null ? string.Empty : ": " + lastError.Message)), Provisional: types is null);
     }
 
-    /// <summary>Repaints the tile service's composite_n0q colours in <see cref="RadarColours"/>, dropping the echoes too light to show on the live radar.</summary>
-    public static void Recolour(SKBitmap bitmap) => RadarColours.Repaint(bitmap, RadarColours.FromN0q);
+    /// <summary>
+    /// Repaints the tile service's composite_n0q colours in <see cref="RadarColours"/>, in the ramp of the kind
+    /// <paramref name="kindAt"/> gives (rain when null), dropping the echoes too light to show on the live radar.
+    /// </summary>
+    public static void Recolour(SKBitmap bitmap, Func<int, int, PrecipKind>? kindAt = null) => RadarColours.Repaint(bitmap, RadarColours.N0qSteps, kindAt);
 
     private async Task<bool> ExistsAsync(string url, CancellationToken ct)
     {

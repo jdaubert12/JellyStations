@@ -205,9 +205,13 @@ public sealed partial class RadarService : LocationPoller
         }
     }
 
-    private async Task<byte[]> FetchOverlayAsync(IRadarSource source, RadarViewport viewport, DateTime time, string path, CancellationToken ct)
+    private Task<byte[]> FetchOverlayAsync(IRadarSource source, RadarViewport viewport, DateTime time, string path, CancellationToken ct)
+        => Provisional(source.FetchOverlayAsync(viewport, time, ct), path);
+
+    /// <summary>The overlay's PNG, noting whether the file it goes to must be fetched again (<see cref="RadarOverlay.Provisional"/>).</summary>
+    private async Task<byte[]> Provisional(Task<RadarOverlay> fetch, string path)
     {
-        var overlay = await source.FetchOverlayAsync(viewport, time, ct).ConfigureAwait(false);
+        var overlay = await fetch.ConfigureAwait(false);
         if (overlay.Provisional)
         {
             _provisional[path] = 0;

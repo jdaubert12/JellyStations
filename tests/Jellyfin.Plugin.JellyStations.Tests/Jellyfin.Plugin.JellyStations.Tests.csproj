@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <Content Include="Fixtures\Weather\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\Weather\*.grib2;Fixtures\Weather\*.idx" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

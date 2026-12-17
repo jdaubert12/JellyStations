@@ -199,7 +199,7 @@ public class PrecipTypeTests
         var raw = Field(400, 300, (x, _) => x < 200 ? Snow : WarmRain);
         var grid = PrecipTypeGrid.Parse(Grib(raw, north: 43.86, west: -73.0), (-74, 40, -69, 44));
         var viewport = new RadarViewport(42.36, -71.06, 8, RadarViewport.MapWidth, RadarViewport.MapHeight);
-        var kindAt = MrmsSource.KindsFor(viewport, grid);
+        var kindAt = RadarColours.KindsFor(viewport, grid.At);
 
         // A data pixel at zoom 7 is about 0.011 degrees of longitude.
         var midX = viewport.DataWidth / 2;

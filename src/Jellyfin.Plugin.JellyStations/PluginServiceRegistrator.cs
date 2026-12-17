@@ -49,6 +49,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<WeatherService>();
         serviceCollection.AddSingleton<Weather.Radar.RadarHttp>();
         serviceCollection.AddSingleton<Weather.Radar.PrecipTypeSource>();
+        serviceCollection.AddSingleton<Weather.Radar.HrrrPrecipSource>();
         serviceCollection.AddSingleton<Weather.Radar.IRadarSource, Weather.Radar.MrmsSource>();
         serviceCollection.AddSingleton<Weather.Radar.IRadarSource, Weather.Radar.RainViewerSource>();
         serviceCollection.AddSingleton<Weather.Radar.IForecastRadarSource, Weather.Radar.HrrrSource>();

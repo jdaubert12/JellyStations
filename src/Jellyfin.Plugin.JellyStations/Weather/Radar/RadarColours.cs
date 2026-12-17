@@ -8,6 +8,7 @@ namespace Jellyfin.Plugin.JellyStations.Weather.Radar;
 /// television reads as snow, so light rain is a soft green that deepens into the ramp's green at 21 dBZ.
 /// Snow, where MRMS flags it, has its own ramp in blues: snow echoes are weaker than rain for the same amount
 /// falling, so the snow ramp runs from pale blue to deep blue over 11 to 35 dBZ and only then into violet.
+/// Ice (freezing rain, sleet or a rain and snow mix) is pink, as forecasters paint it.
 /// </summary>
 public static class RadarColours
 {
@@ -59,6 +60,11 @@ public static class RadarColours
         (11, 0xA6D8FF), (16, 0x7DBEFF), (21, 0x4F97F5), (26, 0x2A6CE0), (31, 0x1C44B8), (36, 0x3A2CA6), (42, 0x7B3FD0), (50, 0xC27BF5), (80, 0xE9C8FF)
     };
 
+    private static readonly (double Dbz, uint Rgb)[] IceStops =
+    {
+        (11, 0xF9C4E4), (18, 0xF29AD2), (25, 0xE868BC), (32, 0xD63AA2), (40, 0xB51F86), (50, 0x86106A), (80, 0x5E0A4C)
+    };
+
     /// <summary>Lightest echo painted at all; the live mosaic is transparent below it.</summary>
     public const double FirstDbz = 11;
 
@@ -66,7 +72,10 @@ public static class RadarColours
     public static readonly uint[] Ramp = BuildRamp();
 
     /// <summary>The snow ramp, on the same steps as <see cref="Ramp"/>.</summary>
-    public static readonly uint[] SnowRamp = BuildSnowRamp();
+    public static readonly uint[] SnowRamp = BuildStopsRamp(SnowStops);
+
+    /// <summary>The ice ramp, on the same steps as <see cref="Ramp"/>.</summary>
+    public static readonly uint[] IceRamp = BuildStopsRamp(IceStops);
 
     /// <summary>The colour of a reflectivity, clamped to the ramp.</summary>
     public static SKColor At(double dbz)
@@ -76,30 +85,81 @@ public static class RadarColours
     }
 
     /// <summary>The snow colour of a reflectivity, clamped to the ramp.</summary>
-    public static SKColor SnowAt(double dbz)
+    public static SKColor SnowAt(double dbz) => At(dbz, PrecipKind.Snow);
+
+    /// <summary>The colour of a reflectivity for a kind of precipitation (rain colours for <see cref="PrecipKind.None"/>).</summary>
+    public static SKColor At(double dbz, PrecipKind kind)
     {
+        var ramp = RampFor(kind);
         var i = (int)Math.Round((dbz - FirstDbz) * 2);
-        return new SKColor(0xFF000000 | SnowRamp[Math.Clamp(i, 0, SnowRamp.Length - 1)]);
+        return new SKColor(0xFF000000 | ramp[Math.Clamp(i, 0, ramp.Length - 1)]);
     }
 
-    /// <summary>Swaps every opaque pixel whose colour is a key of <paramref name="map"/>; a value of 0 makes it transparent.</summary>
-    public static void Repaint(SKBitmap bitmap, IReadOnlyDictionary<uint, uint> map)
+    public static uint[] RampFor(PrecipKind kind) => kind switch
+    {
+        PrecipKind.Snow => SnowRamp,
+        PrecipKind.Ice => IceRamp,
+        _ => Ramp
+    };
+
+    /// <summary>
+    /// Repaints the ramp colours a tile service drew (<paramref name="steps"/>: its colour to the step on the ramp,
+    /// or -1 for an echo fainter than the ramp) in the ramp of the kind <paramref name="kindAt"/> gives for each
+    /// pixel; rain where it is null. A faint echo is dropped unless <paramref name="kindAt"/> says something is
+    /// falling there (a model's light snow is often under 11 dBZ), when it takes the lightest colour of its kind.
+    /// Colours not in <paramref name="steps"/> are left as they are.
+    /// </summary>
+    public static void Repaint(SKBitmap bitmap, IReadOnlyDictionary<uint, int> steps, Func<int, int, PrecipKind>? kindAt)
     {
         var pixels = bitmap.Pixels;
+        var width = bitmap.Width;
         for (var i = 0; i < pixels.Length; i++)
         {
             var p = pixels[i];
-            if (p.Alpha == 0xFF && map.TryGetValue((uint)p & 0xFFFFFF, out var rgb))
+            if (p.Alpha == 0xFF && steps.TryGetValue((uint)p & 0xFFFFFF, out var step))
             {
-                pixels[i] = rgb == 0 ? SKColors.Transparent : new SKColor(0xFF000000 | rgb);
+                var kind = kindAt is null ? PrecipKind.Rain : kindAt(i % width, i / width);
+                if (step < 0)
+                {
+                    if (kindAt is null || kind == PrecipKind.None)
+                    {
+                        pixels[i] = SKColors.Transparent;
+                        continue;
+                    }
+
+                    step = 0;
+                }
+
+                pixels[i] = new SKColor(0xFF000000 | RampFor(kind)[step]);
             }
         }
 
         bitmap.Pixels = pixels;
     }
 
-    /// <summary>The Mesonet's composite_n0q colours (its NEXRAD and HRRR tiles) mapped onto <see cref="Ramp"/>; echoes below <see cref="FirstDbz"/>, a grey-blue haze, are dropped.</summary>
-    public static readonly IReadOnlyDictionary<uint, uint> FromN0q = BuildFromN0q();
+    /// <summary>The kind under each pixel of a viewport's data image, from a lookup by latitude and longitude; each row's latitude and each column's longitude are worked out once.</summary>
+    public static Func<int, int, PrecipKind> KindsFor(RadarViewport viewport, Func<double, double, PrecipKind> at)
+    {
+        var (cx, cy) = WebMercator.ToWorld(viewport.Latitude, viewport.Longitude, viewport.DataZoom);
+        var left = cx - (viewport.DataWidth / 2.0);
+        var top = cy - (viewport.DataHeight / 2.0);
+        var lons = new double[viewport.DataWidth];
+        var lats = new double[viewport.DataHeight];
+        for (var x = 0; x < lons.Length; x++)
+        {
+            lons[x] = WebMercator.FromWorld(left + x + 0.5, top, viewport.DataZoom).Longitude;
+        }
+
+        for (var y = 0; y < lats.Length; y++)
+        {
+            lats[y] = WebMercator.FromWorld(left, top + y + 0.5, viewport.DataZoom).Latitude;
+        }
+
+        return (x, y) => x < lons.Length && y < lats.Length ? at(lats[y], lons[x]) : PrecipKind.None;
+    }
+
+    /// <summary>The Mesonet's composite_n0q colours (its NEXRAD and HRRR tiles) as steps on the ramp; echoes below <see cref="FirstDbz"/> are -1, dropped.</summary>
+    public static readonly IReadOnlyDictionary<uint, int> N0qSteps = BuildN0qSteps();
 
     private static uint[] BuildRamp()
     {
@@ -108,41 +168,41 @@ public static class RadarColours
         return ramp;
     }
 
-    private static uint[] BuildSnowRamp()
+    private static Dictionary<uint, int> BuildN0qSteps()
+    {
+        var map = new Dictionary<uint, int>();
+        foreach (var c in N0qBelowFirst)
+        {
+            map[c] = -1;
+        }
+
+        for (var i = 0; i < NexradRamp.Length; i++)
+        {
+            map[NexradRamp[i]] = i;
+        }
+
+        return map;
+    }
+
+    private static uint[] BuildStopsRamp((double Dbz, uint Rgb)[] stops)
     {
         var ramp = new uint[NexradRamp.Length];
         for (var i = 0; i < ramp.Length; i++)
         {
             var dbz = FirstDbz + (i * 0.5);
             var k = 1;
-            while (k < SnowStops.Length - 1 && SnowStops[k].Dbz < dbz)
+            while (k < stops.Length - 1 && stops[k].Dbz < dbz)
             {
                 k++;
             }
 
-            var (d0, c0) = SnowStops[k - 1];
-            var (d1, c1) = SnowStops[k];
+            var (d0, c0) = stops[k - 1];
+            var (d1, c1) = stops[k];
             var t = Math.Clamp((dbz - d0) / (d1 - d0), 0, 1);
             uint Mix(int shift) => (uint)Math.Round((((c0 >> shift) & 0xFF) * (1 - t)) + (((c1 >> shift) & 0xFF) * t)) << shift;
             ramp[i] = Mix(16) | Mix(8) | Mix(0);
         }
 
         return ramp;
-    }
-
-    private static Dictionary<uint, uint> BuildFromN0q()
-    {
-        var map = new Dictionary<uint, uint>();
-        foreach (var c in N0qBelowFirst)
-        {
-            map[c] = 0;
-        }
-
-        for (var i = 0; i < NexradRamp.Length; i++)
-        {
-            map[NexradRamp[i]] = Ramp[i];
-        }
-
-        return map;
     }
 }

@@ -702,9 +702,12 @@ built: the live US radar paints each echo as rain or snow by NOAA's MRMS precipi
 (`PrecipTypeSource`, `PrecipTypeGrid`: GRIB2 with PNG packing, read row by row), with a snow ramp in
 blues and a two-bar legend; a frame whose flag file is missing airs as rain and is fetched again.
 Still open:
-- **Phase 2, forecast radar rain / snow / ice.** HRRR's categorical CSNOW, CRAIN, CFRZR and CICEP
-  fields (AWS `noaa-hrrr-bdp-pds`, byte ranges from the `.idx`, about 25 KB a field). Needs a GRIB2
-  complex-packing (template 5.3) decoder and Lambert conformal (3.30) projection. Large.
+- **Phase 2, forecast radar rain / snow / ice — built 2026-12-17.** HRRR's categorical CSNOW, CICEP,
+  CFRZR and CRAIN from the sub-hourly files on AWS `noaa-hrrr-bdp-pds` (one byte range from the
+  `.idx`, about 60 KB a frame), read by `Grib2` (complex packing 5.3, Lambert conformal 3.30; checked
+  against eccodes on a real file, which is the test fixture). Ice is freezing rain, sleet, or snow and
+  rain at once, in pinks; the forecast legend has rain, snow and ice bars. Faint model echoes under
+  11 dBZ are kept where a type says something is falling (HRRR's light snow is often that faint).
 - **Phase 3, ice on the live radar.** MRMS has no freezing rain or sleet code; Phase 2's decoder
   could paint pink where the current HRRR hour says ice and MRMS says rain. Small after Phase 2.
 - Outside the US (RainViewer) stays rain-only: no free source has the type.

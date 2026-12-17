@@ -9,7 +9,10 @@ public enum PrecipKind : byte
     /// <summary>No precipitation, or no coverage: an echo there is painted as rain.</summary>
     None = 0,
     Rain = 1,
-    Snow = 2
+    Snow = 2,
+
+    /// <summary>Freezing rain, sleet, or rain and snow together: a wintry mix.</summary>
+    Ice = 3
 }
 
 /// <summary>

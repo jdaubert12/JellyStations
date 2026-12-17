@@ -108,6 +108,22 @@ public sealed class RadarHttp
     /// <summary>Any file, as it is served.</summary>
     public Task<byte[]> GetFileAsync(string url, CancellationToken ct) => GetBytesAsync(url, "*/*", ct);
 
+    /// <summary>Bytes <paramref name="from"/> to <paramref name="to"/> (inclusive; null = to the end) of a file; the server must answer 206.</summary>
+    public async Task<byte[]> GetRangeAsync(string url, long from, long? to, CancellationToken ct)
+    {
+        using var client = _http.CreateClient("JellyStations.Radar");
+        client.Timeout = TimeSpan.FromSeconds(40);
+        using var request = WeatherHttp.CreateGet(url, "*/*");
+        request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(from, to);
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (response.StatusCode != System.Net.HttpStatusCode.PartialContent)
+        {
+            throw new HttpRequestException($"The radar server answered {(int)response.StatusCode} {response.ReasonPhrase} to a byte range".Trim(), null, response.StatusCode);
+        }
+
+        return await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+    }
+
     public async Task<string> GetStringAsync(string url, CancellationToken ct)
     {
         var bytes = await GetBytesAsync(url, "application/json", ct).ConfigureAwait(false);

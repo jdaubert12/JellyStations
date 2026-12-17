@@ -33,6 +33,10 @@ public sealed partial class WeatherPainter
     private static readonly SKColor[] SnowLegendColors =
         new[] { 11.0, 18, 25, 31, 37, 45 }.Select(RadarColours.SnowAt).ToArray();
 
+    /// <summary>The ice ramp the legend shows, light to heavy.</summary>
+    private static readonly SKColor[] IceLegendColors =
+        new[] { 11.0, 18, 25, 32, 40, 50 }.Select(d => RadarColours.At(d, PrecipKind.Ice)).ToArray();
+
     private void Radar(Ctx x)
     {
         var place = x.R.Place;
@@ -89,7 +93,8 @@ public sealed partial class WeatherPainter
         StrokeLayer(x, map.StateBorders, viewport, originX, originY, bounds, pal.StateLine, 1.5f);
         StrokeLayer(x, map.CountryBorders, viewport, originX, originY, bounds, pal.CountryLine, 2.5f);
 
-        var taken = new List<SKRect>();
+        var rows = LegendRows(frame.SourceId, x.R.Kind);
+        var taken = new List<SKRect> { LegendBox(rect, rows.Count) };
         var (mx, my) = viewport.Project(place.Location.Latitude, place.Location.Longitude);
         mx += originX;
         my += originY;
@@ -108,7 +113,7 @@ public sealed partial class WeatherPainter
         HaloText(x, place.Location.Name, mx + 24, my + 11, 32, FontWeight.Bold, x.T.Text, pal.Halo);
 
         FrameClock(x, frame, rect, pal);
-        Legend(x, rect, pal, snow: frame.SourceId == MrmsSource.SourceId && x.R.Kind == WeatherScreenKind.Radar);
+        Legend(x, rect, pal, rows);
         var credit = frame.RunUtc is { } run
             ? frame.SourceName + " \u00b7 " + x.Clock(run) + " run"
             : frame.SourceName;
@@ -227,26 +232,51 @@ public sealed partial class WeatherPainter
         }
     }
 
-    /// <summary>Light-to-heavy colour bar at the bottom-right of the map; a rain bar and a snow bar where the radar tells them apart.</summary>
-    private void Legend(Ctx x, SKRect rect, RadarPalette pal, bool snow)
+    /// <summary>The kinds the radar picture tells apart: rain and snow on the live MRMS radar, rain, snow and ice on the HRRR forecast; one bar elsewhere.</summary>
+    public static IReadOnlyList<PrecipKind> LegendRows(string sourceId, WeatherScreenKind kind)
+        => kind == WeatherScreenKind.Radar && sourceId == MrmsSource.SourceId ? new[] { PrecipKind.Rain, PrecipKind.Snow }
+            : kind == WeatherScreenKind.ForecastRadar && sourceId == HrrrSource.SourceId ? new[] { PrecipKind.Rain, PrecipKind.Snow, PrecipKind.Ice }
+            : Array.Empty<PrecipKind>();
+
+    private const float LegendBarWidth = 300f;
+    private const float LegendLabelWidth = 84f;
+    private const float LegendRowHeight = 28f;
+
+    /// <summary>Where the legend sits: the single bar's pill, or the box of labelled bars.</summary>
+    private static SKRect LegendBox(SKRect rect, int rows) => rows > 0
+        ? new SKRect(rect.Right - 24 - LegendBarWidth - 48 - LegendLabelWidth, rect.Bottom - 24 - 52 - (rows * LegendRowHeight), rect.Right - 24, rect.Bottom - 24)
+        : new SKRect(rect.Right - 24 - LegendBarWidth - 48, rect.Bottom - 24 - 58, rect.Right - 24, rect.Bottom - 24);
+
+    /// <summary>Light-to-heavy colour bar at the bottom-right of the map; a labelled bar per kind where the radar tells them apart.</summary>
+    private void Legend(Ctx x, SKRect rect, RadarPalette pal, IReadOnlyList<PrecipKind> rows)
     {
-        const float barWidth = 300f;
-        if (snow)
+        const float barWidth = LegendBarWidth;
+        if (rows.Count > 0)
         {
-            const float labelWidth = 84f;
-            var box = new SKRect(rect.Right - 24 - barWidth - 48 - labelWidth, rect.Bottom - 24 - 108, rect.Right - 24, rect.Bottom - 24);
+            const float labelWidth = LegendLabelWidth;
+            const float rowHeight = LegendRowHeight;
+            var box = LegendBox(rect, rows.Count);
             FillRoundRect(x, box, 14, pal.Pill);
             var left = box.Left + 24 + labelWidth;
             Text(x, "LIGHT", left, box.Top + 30, 16, FontWeight.SemiBold, x.T.Text.WithAlpha(0xCC));
             Text(x, "HEAVY", left + barWidth, box.Top + 30, 16, FontWeight.SemiBold, x.T.Text.WithAlpha(0xCC), SKTextAlign.Right);
-            LegendBar(x, new SKRect(left, box.Top + 44, left + barWidth, box.Top + 58), LegendColors);
-            LegendBar(x, new SKRect(left, box.Top + 72, left + barWidth, box.Top + 86), SnowLegendColors);
-            Text(x, "RAIN", box.Left + 24, box.Top + 58, 18, FontWeight.Bold, x.T.Text);
-            Text(x, "SNOW", box.Left + 24, box.Top + 86, 18, FontWeight.Bold, x.T.Text);
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var top = box.Top + 44 + (i * rowHeight);
+                var (label, colors) = rows[i] switch
+                {
+                    PrecipKind.Snow => ("SNOW", SnowLegendColors),
+                    PrecipKind.Ice => ("ICE", IceLegendColors),
+                    _ => ("RAIN", LegendColors)
+                };
+                LegendBar(x, new SKRect(left, top, left + barWidth, top + 14), colors);
+                Text(x, label, box.Left + 24, top + 14, 18, FontWeight.Bold, x.T.Text);
+            }
+
             return;
         }
 
-        var pill = new SKRect(rect.Right - 24 - barWidth - 48, rect.Bottom - 24 - 58, rect.Right - 24, rect.Bottom - 24);
+        var pill = LegendBox(rect, 0);
         FillRoundRect(x, pill, 14, pal.Pill);
 
         var bar = new SKRect(pill.Left + 24, pill.MidY - 2, pill.Left + 24 + barWidth, pill.MidY + 12);

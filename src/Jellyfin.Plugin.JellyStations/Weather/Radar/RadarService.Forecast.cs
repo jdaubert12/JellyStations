@@ -139,7 +139,8 @@ public sealed partial class RadarService
                     var path = Path.Combine(dir, ForecastFrameFileName(source.Id, zoom, run, minute));
                     try
                     {
-                        if (await EnsureFrameFileAsync(path, () => source.FetchOverlayAsync(viewport, run, minute, ct), ct).ConfigureAwait(false))
+                        var refetch = _provisional.ContainsKey(path);
+                        if (await EnsureFrameFileAsync(path, () => Provisional(source.FetchOverlayAsync(viewport, run, minute, ct), path), ct, refetch).ConfigureAwait(false))
                         {
                             fetched++;
                         }
@@ -152,7 +153,12 @@ public sealed partial class RadarService
                     {
                         lastFrameError = ex;
                         _logger.LogDebug(ex, "JellyStations forecast radar [{Station}]: minute {Minute} of the {Run:HH:mm} run for {Place} failed", Text.ForLog(station.Name), minute, run, Text.ForLog(location.Name));
-                        continue;
+
+                        // A provisional frame whose second fetch failed is still good to show.
+                        if (!File.Exists(path))
+                        {
+                            continue;
+                        }
                     }
 
                     frames.Add(new RadarFrame(run.AddMinutes(minute), path));

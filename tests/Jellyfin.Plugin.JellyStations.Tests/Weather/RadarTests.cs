@@ -306,7 +306,7 @@ public class RadarTests
         Assert.Equal(run, candidates[1]);
         Assert.All(candidates, c => Assert.Equal(0, c.Minute));
 
-        var source = new HrrrSource(null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<HrrrSource>.Instance);
+        var source = new HrrrSource(null!, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<HrrrSource>.Instance);
         Assert.True(source.Covers(Boston.Latitude, Boston.Longitude));
         Assert.True(source.Covers(39.74, -104.99));
         Assert.False(source.Covers(35.68, 139.69));
