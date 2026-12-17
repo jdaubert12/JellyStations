@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$version = "1.41.1.0"
+$version = "1.42.0.0"
 $dll = Join-Path $root "src\Jellyfin.Plugin.JellyStations\bin\$Configuration\net10.0\Jellyfin.Plugin.JellyStations.dll"
 if (-not (Test-Path $dll)) { throw "Build first: $dll not found" }
 
@@ -27,7 +27,7 @@ $meta = @{
     version = $version
     targetAbi = "12.0.0.0"
     framework = "net10.0"
-    changelog = "Fixed: since 1.41.0.0 the sound could run ahead of the picture, by about a second and more after each program change, when a file's audio ends a little before its video. The sound of every program is now filled out with silence to the program's length."
+    changelog = "Weather radar: snow now looks different from rain. On the live US radar each echo is painted as rain (greens) or snow (blues) from NOAA's precipitation type, with a rain bar and a snow bar in the legend. Light rain is green instead of the pale blue that looked like snow, the forecast radar drops a faint grey-blue haze, and coastlines and state and country borders are drawn over the radar so the land shows under a wide band of rain or snow."
     timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     status = "Active"
     autoUpdate = $true
