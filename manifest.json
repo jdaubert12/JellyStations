@@ -9,6 +9,14 @@
         "imageUrl":  "",
         "versions":  [
                          {
+                             "version":  "1.42.0.0",
+                             "changelog":  "Weather radar: snow now looks different from rain. On the live US radar each echo is painted as rain (greens) or snow (blues) from NOAA\u0027s precipitation type, with a rain bar and a snow bar in the legend. Light rain is green instead of the pale blue that looked like snow, the forecast radar drops a faint grey-blue haze, and coastlines and state and country borders are drawn over the radar so the land shows under a wide band of rain or snow.",
+                             "targetAbi":  "12.0.0.0",
+                             "sourceUrl":  "https://github.com/jdaubert12/JellyStations/releases/download/v1.42.0.0/JellyStations_1.42.0.0.zip",
+                             "checksum":  "1f1821acd272dd7e3981509adc1005ab",
+                             "timestamp":  "2026-12-17T15:01:43Z"
+                         },
+                         {
                              "version":  "1.41.1.0",
                              "changelog":  "Fixed: since 1.41.0.0 the sound could run ahead of the picture, by about a second and more after each program change, when a file\u0027s audio ends a little before its video. The sound of every program is now filled out with silence to the program\u0027s length.",
                              "targetAbi":  "12.0.0.0",
