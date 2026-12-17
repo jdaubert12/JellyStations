@@ -9,6 +9,14 @@
         "imageUrl":  "",
         "versions":  [
                          {
+                             "version":  "1.43.0.0",
+                             "changelog":  "Weather radar: ice. The forecast radar now shows rain, snow and ice (freezing rain, sleet or a wintry mix) from NOAA\u0027s HRRR model, and the live radar paints ice in pink where the radar sees rain and HRRR says it is freezing. Both legends have rain, snow and ice bars. Fixed: the forecast radar could find no run and show nothing when the Iowa Mesonet fell several hours behind; it now looks back eight hours.",
+                             "targetAbi":  "12.0.0.0",
+                             "sourceUrl":  "https://github.com/jdaubert12/JellyStations/releases/download/v1.43.0.0/JellyStations_1.43.0.0.zip",
+                             "checksum":  "9f4deef6ad8b35f545cc0cc73f0d8a07",
+                             "timestamp":  "2026-12-17T15:31:02Z"
+                         },
+                         {
                              "version":  "1.42.0.0",
                              "changelog":  "Weather radar: snow now looks different from rain. On the live US radar each echo is painted as rain (greens) or snow (blues) from NOAA\u0027s precipitation type, with a rain bar and a snow bar in the legend. Light rain is green instead of the pale blue that looked like snow, the forecast radar drops a faint grey-blue haze, and coastlines and state and country borders are drawn over the radar so the land shows under a wide band of rain or snow.",
                              "targetAbi":  "12.0.0.0",
