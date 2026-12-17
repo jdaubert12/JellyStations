@@ -24,8 +24,11 @@ public interface IRadarSource
     Task<IReadOnlyList<DateTime>> FrameTimesAsync(DateTime nowUtc, int count, CancellationToken ct);
 
     /// <summary>A transparent PNG of the window's <see cref="RadarViewport.DataWidth"/> by <see cref="RadarViewport.DataHeight"/> pixels for one frame time.</summary>
-    Task<byte[]> FetchOverlayAsync(RadarViewport viewport, DateTime timeUtc, CancellationToken ct);
+    Task<RadarOverlay> FetchOverlayAsync(RadarViewport viewport, DateTime timeUtc, CancellationToken ct);
 }
+
+/// <summary>One frame's overlay. A provisional one is good enough to show but lacks something a later fetch may add (the rain or snow of each echo), so it is fetched again next time.</summary>
+public sealed record RadarOverlay(byte[] Png, bool Provisional = false);
 
 /// <summary>HTTP for the radar sources: identifies the plugin, short timeouts, and checks that an image came back rather than an error page.</summary>
 public sealed class RadarHttp
@@ -101,6 +104,9 @@ public sealed class RadarHttp
         using var data = image.Encode(SKEncodedImageFormat.Png, 100);
         return (data.ToArray(), lastError);
     }
+
+    /// <summary>Any file, as it is served.</summary>
+    public Task<byte[]> GetFileAsync(string url, CancellationToken ct) => GetBytesAsync(url, "*/*", ct);
 
     public async Task<string> GetStringAsync(string url, CancellationToken ct)
     {

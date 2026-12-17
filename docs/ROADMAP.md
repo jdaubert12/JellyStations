@@ -696,6 +696,19 @@ times, and the guide shows the hourly entries.
    (the cycle runs as a bumper-length program, which is the real Weather Channel's place in a cable
    lineup). Only after 1-6 are on the real server.
 
+**2026-12-17: rain or snow on the radar.** Light rain is green rather than the NWS steel blue that
+read as snow, and coasts and borders are drawn over the radar. Phase 1 of precipitation type is
+built: the live US radar paints each echo as rain or snow by NOAA's MRMS precipitation flag
+(`PrecipTypeSource`, `PrecipTypeGrid`: GRIB2 with PNG packing, read row by row), with a snow ramp in
+blues and a two-bar legend; a frame whose flag file is missing airs as rain and is fetched again.
+Still open:
+- **Phase 2, forecast radar rain / snow / ice.** HRRR's categorical CSNOW, CRAIN, CFRZR and CICEP
+  fields (AWS `noaa-hrrr-bdp-pds`, byte ranges from the `.idx`, about 25 KB a field). Needs a GRIB2
+  complex-packing (template 5.3) decoder and Lambert conformal (3.30) projection. Large.
+- **Phase 3, ice on the live radar.** MRMS has no freezing rain or sleet code; Phase 2's decoder
+  could paint pink where the current HRRR hour says ice and MRMS says rain. Small after Phase 2.
+- Outside the US (RainViewer) stays rain-only: no free source has the type.
+
 Not planned: speech or a synthesized voice (the user asked for none; a local TTS could be a later
 option under Phase 7's rules), radar imagery (needs tiles from a map provider and a licence check),
 and any provider that needs the person's own paid key before the free ones have shown their limits.

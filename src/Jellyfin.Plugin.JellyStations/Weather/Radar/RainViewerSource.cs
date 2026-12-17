@@ -92,7 +92,7 @@ public sealed class RainViewerSource : IRadarSource
         return past.Skip(start).Select(f => f.TimeUtc).ToList();
     }
 
-    public async Task<byte[]> FetchOverlayAsync(RadarViewport viewport, DateTime timeUtc, CancellationToken ct)
+    public async Task<RadarOverlay> FetchOverlayAsync(RadarViewport viewport, DateTime timeUtc, CancellationToken ct)
     {
         var index = await IndexAsync(ct).ConfigureAwait(false);
         var frame = index.Past.FirstOrDefault(f => f.TimeUtc == timeUtc)
@@ -103,7 +103,7 @@ public sealed class RainViewerSource : IRadarSource
             (x, y) => TileUrl(index.Host, frame.Path, viewport.DataZoom, x, y),
             (ex, x, y) => _logger.LogDebug(ex, "JellyStations radar: RainViewer tile {Z}/{X}/{Y} failed", viewport.DataZoom, x, y),
             ct).ConfigureAwait(false);
-        return png ?? throw new InvalidOperationException("No RainViewer tile could be fetched");
+        return new RadarOverlay(png ?? throw new InvalidOperationException("No RainViewer tile could be fetched"));
     }
 
     private async Task<RainViewerIndex> IndexAsync(CancellationToken ct)

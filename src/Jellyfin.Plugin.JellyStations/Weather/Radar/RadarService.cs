@@ -31,6 +31,9 @@ public sealed partial class RadarService : LocationPoller
     private readonly ConcurrentDictionary<Guid, RadarLoop> _loops = new();
     private readonly ConcurrentDictionary<Guid, RadarFetchStatus> _status = new();
 
+    // Frame files written from a provisional overlay (painted all as rain), fetched again on the next poll.
+    private readonly ConcurrentDictionary<string, byte> _provisional = new(StringComparer.OrdinalIgnoreCase);
+
     public RadarService(StationRepository stations, JellyStationsPaths paths, IEnumerable<IRadarSource> sources, IEnumerable<IForecastRadarSource> forecastSources, ILogger<RadarService> logger)
         : base(stations, logger, "radar", startDelay: TimeSpan.FromSeconds(5), nudgeDelay: TimeSpan.FromSeconds(2))
     {
@@ -150,7 +153,8 @@ public sealed partial class RadarService : LocationPoller
                     var path = Path.Combine(dir, FrameFileName(source.Id, zoom, time));
                     try
                     {
-                        if (await EnsureFrameFileAsync(path, () => source.FetchOverlayAsync(viewport, time, ct), ct).ConfigureAwait(false))
+                        var refetch = _provisional.ContainsKey(path);
+                        if (await EnsureFrameFileAsync(path, () => FetchOverlayAsync(source, viewport, time, path, ct), ct, refetch).ConfigureAwait(false))
                         {
                             fetched++;
                         }
@@ -163,7 +167,12 @@ public sealed partial class RadarService : LocationPoller
                     {
                         lastFrameError = ex;
                         _logger.LogDebug(ex, "JellyStations radar [{Station}]: frame {Time} for {Place} failed", Text.ForLog(station.Name), time, Text.ForLog(location.Name));
-                        continue;
+
+                        // A provisional frame whose second fetch failed is still good to show.
+                        if (!File.Exists(path))
+                        {
+                            continue;
+                        }
                     }
 
                     frames.Add(new RadarFrame(time, path));
@@ -196,10 +205,25 @@ public sealed partial class RadarService : LocationPoller
         }
     }
 
-    /// <summary>Fetches one frame into <paramref name="path"/> (through a temp file) unless it is cached already; true when it was fetched now. A failed fetch throws.</summary>
-    private static async Task<bool> EnsureFrameFileAsync(string path, Func<Task<byte[]>> fetch, CancellationToken ct)
+    private async Task<byte[]> FetchOverlayAsync(IRadarSource source, RadarViewport viewport, DateTime time, string path, CancellationToken ct)
     {
-        if (File.Exists(path))
+        var overlay = await source.FetchOverlayAsync(viewport, time, ct).ConfigureAwait(false);
+        if (overlay.Provisional)
+        {
+            _provisional[path] = 0;
+        }
+        else
+        {
+            _provisional.TryRemove(path, out _);
+        }
+
+        return overlay.Png;
+    }
+
+    /// <summary>Fetches one frame into <paramref name="path"/> (through a temp file) unless it is cached already and <paramref name="refetch"/> is false; true when it was fetched now. A failed fetch throws and leaves any cached file as it was.</summary>
+    private static async Task<bool> EnsureFrameFileAsync(string path, Func<Task<byte[]>> fetch, CancellationToken ct, bool refetch = false)
+    {
+        if (File.Exists(path) && !refetch)
         {
             return false;
         }
@@ -222,6 +246,7 @@ public sealed partial class RadarService : LocationPoller
                 if (!keepSet.Contains(file))
                 {
                     File.Delete(file);
+                    _provisional.TryRemove(file, out _);
                 }
             }
         }

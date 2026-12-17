@@ -14,7 +14,7 @@ public sealed record RadarPalette(SKColor Water, SKColor Land, SKColor CountryLi
             new SKColor(0x0A, 0x0D, 0x14), new SKColor(0x26, 0x2D, 0x3B), new SKColor(0x8A, 0x96, 0xAC), new SKColor(0x56, 0x61, 0x78),
             new SKColor(0xE8, 0xEC, 0xF4), new SKColor(0x00, 0x00, 0x00, 0xCC), new SKColor(0x00, 0x00, 0x00, 0xB0)),
         WeatherTheme.Light => new RadarPalette(
-            new SKColor(0xB9, 0xD2, 0xEE), new SKColor(0xF1, 0xF3, 0xF6), new SKColor(0x5E, 0x6E, 0x8A), new SKColor(0x9A, 0xA7, 0xBC),
+            new SKColor(0xC9, 0xD1, 0xDB), new SKColor(0xF1, 0xF3, 0xF6), new SKColor(0x5E, 0x6E, 0x8A), new SKColor(0x9A, 0xA7, 0xBC),
             new SKColor(0x1F, 0x2D, 0x4A), new SKColor(0xFF, 0xFF, 0xFF, 0xD0), new SKColor(0xFF, 0xFF, 0xFF, 0xD8)),
         _ => new RadarPalette(
             new SKColor(0x07, 0x1A, 0x44), new SKColor(0x27, 0x46, 0x7E), new SKColor(0xB4, 0xC6, 0xEC), new SKColor(0x7F, 0x97, 0xC8),
@@ -28,6 +28,10 @@ public sealed partial class WeatherPainter
     /// <summary>The reflectivity ramp the legend shows, light to heavy, sampled from the colours the radar is painted in.</summary>
     private static readonly SKColor[] LegendColors =
         new[] { 11, 21.5, 32, 41, 46, 50, 57, 66 }.Select(RadarColours.At).ToArray();
+
+    /// <summary>The snow ramp the legend shows, light to heavy.</summary>
+    private static readonly SKColor[] SnowLegendColors =
+        new[] { 11.0, 18, 25, 31, 37, 45 }.Select(RadarColours.SnowAt).ToArray();
 
     private void Radar(Ctx x)
     {
@@ -104,7 +108,7 @@ public sealed partial class WeatherPainter
         HaloText(x, place.Location.Name, mx + 24, my + 11, 32, FontWeight.Bold, x.T.Text, pal.Halo);
 
         FrameClock(x, frame, rect, pal);
-        Legend(x, rect, pal);
+        Legend(x, rect, pal, snow: frame.SourceId == MrmsSource.SourceId && x.R.Kind == WeatherScreenKind.Radar);
         var credit = frame.RunUtc is { } run
             ? frame.SourceName + " \u00b7 " + x.Clock(run) + " run"
             : frame.SourceName;
@@ -223,22 +227,40 @@ public sealed partial class WeatherPainter
         }
     }
 
-    /// <summary>Light-to-heavy colour bar at the bottom-right of the map.</summary>
-    private void Legend(Ctx x, SKRect rect, RadarPalette pal)
+    /// <summary>Light-to-heavy colour bar at the bottom-right of the map; a rain bar and a snow bar where the radar tells them apart.</summary>
+    private void Legend(Ctx x, SKRect rect, RadarPalette pal, bool snow)
     {
         const float barWidth = 300f;
+        if (snow)
+        {
+            const float labelWidth = 84f;
+            var box = new SKRect(rect.Right - 24 - barWidth - 48 - labelWidth, rect.Bottom - 24 - 108, rect.Right - 24, rect.Bottom - 24);
+            FillRoundRect(x, box, 14, pal.Pill);
+            var left = box.Left + 24 + labelWidth;
+            Text(x, "LIGHT", left, box.Top + 30, 16, FontWeight.SemiBold, x.T.Text.WithAlpha(0xCC));
+            Text(x, "HEAVY", left + barWidth, box.Top + 30, 16, FontWeight.SemiBold, x.T.Text.WithAlpha(0xCC), SKTextAlign.Right);
+            LegendBar(x, new SKRect(left, box.Top + 44, left + barWidth, box.Top + 58), LegendColors);
+            LegendBar(x, new SKRect(left, box.Top + 72, left + barWidth, box.Top + 86), SnowLegendColors);
+            Text(x, "RAIN", box.Left + 24, box.Top + 58, 18, FontWeight.Bold, x.T.Text);
+            Text(x, "SNOW", box.Left + 24, box.Top + 86, 18, FontWeight.Bold, x.T.Text);
+            return;
+        }
+
         var pill = new SKRect(rect.Right - 24 - barWidth - 48, rect.Bottom - 24 - 58, rect.Right - 24, rect.Bottom - 24);
         FillRoundRect(x, pill, 14, pal.Pill);
 
         var bar = new SKRect(pill.Left + 24, pill.MidY - 2, pill.Left + 24 + barWidth, pill.MidY + 12);
-        using (var paint = new SKPaint { IsAntialias = true })
-        {
-            paint.Shader = SKShader.CreateLinearGradient(new SKPoint(bar.Left, 0), new SKPoint(bar.Right, 0), LegendColors, SKShaderTileMode.Clamp);
-            x.Canvas.DrawRoundRect(bar, 4, 4, paint);
-        }
+        LegendBar(x, bar, LegendColors);
 
         Text(x, "LIGHT", bar.Left, pill.MidY - 8, 16, FontWeight.SemiBold, x.T.Text.WithAlpha(0xCC));
         Text(x, "HEAVY", bar.Right, pill.MidY - 8, 16, FontWeight.SemiBold, x.T.Text.WithAlpha(0xCC), SKTextAlign.Right);
+    }
+
+    private static void LegendBar(Ctx x, SKRect bar, SKColor[] colors)
+    {
+        using var paint = new SKPaint { IsAntialias = true };
+        paint.Shader = SKShader.CreateLinearGradient(new SKPoint(bar.Left, 0), new SKPoint(bar.Right, 0), colors, SKShaderTileMode.Clamp);
+        x.Canvas.DrawRoundRect(bar, 4, 4, paint);
     }
 
     /// <summary>Text with a halo so it reads over any map colour.</summary>

@@ -10,6 +10,8 @@ namespace Jellyfin.Plugin.JellyStations.Weather.Radar;
 /// raw NEXRAD composite (which 1.18 to 1.38 showed) it is quality controlled: ground clutter, birds and insects, wind
 /// farms and sun spikes, which speckle the raw composite around every radar on a dry day, are gone. The tile service
 /// draws it in its own colours, so they are swapped for <see cref="RadarColours"/>, which the legend and the HRRR forecast use too.
+/// Each echo is painted as rain or snow by MRMS's own precipitation flag for the same time (<see cref="PrecipTypeSource"/>);
+/// when that cannot be had the frame is painted as rain and marked provisional, so it is fetched again.
 /// </summary>
 public sealed class MrmsSource : IRadarSource
 {
@@ -23,11 +25,13 @@ public sealed class MrmsSource : IRadarSource
     public static readonly TimeSpan Step = TimeSpan.FromMinutes(6);
 
     private readonly RadarHttp _http;
+    private readonly PrecipTypeSource _types;
     private readonly ILogger<MrmsSource> _logger;
 
-    public MrmsSource(RadarHttp http, ILogger<MrmsSource> logger)
+    public MrmsSource(RadarHttp http, PrecipTypeSource types, ILogger<MrmsSource> logger)
     {
         _http = http;
+        _types = types;
         _logger = logger;
     }
 
@@ -65,14 +69,28 @@ public sealed class MrmsSource : IRadarSource
         => TileBase + "mrms::lcref-" + timeUtc.ToString("yyyyMMddHHmm", CultureInfo.InvariantCulture)
            + "/" + zoom.ToString(CultureInfo.InvariantCulture) + "/" + x.ToString(CultureInfo.InvariantCulture) + "/" + y.ToString(CultureInfo.InvariantCulture) + ".png";
 
-    public async Task<byte[]> FetchOverlayAsync(RadarViewport viewport, DateTime timeUtc, CancellationToken ct)
+    public async Task<RadarOverlay> FetchOverlayAsync(RadarViewport viewport, DateTime timeUtc, CancellationToken ct)
     {
+        PrecipTypeGrid? types = null;
+        try
+        {
+            types = await _types.GridAsync(timeUtc, viewport.Bounds(0.05), ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "JellyStations radar: no rain or snow for MRMS {Time}; painting it all as rain for now", timeUtc);
+        }
+
         var (png, lastError) = await _http.StitchTilesAsync(
             viewport,
             (x, y) => TileUrl(timeUtc, viewport.DataZoom, x, y),
             (ex, x, y) => _logger.LogDebug(ex, "JellyStations radar: MRMS tile {Time} {Z}/{X}/{Y} failed", timeUtc, viewport.DataZoom, x, y),
             ct,
-            Recolour).ConfigureAwait(false);
+            bitmap => Recolour(bitmap, types is null ? null : KindsFor(viewport, types))).ConfigureAwait(false);
 
         // A frame is cached for the whole loop, so one with a hole in it is refused and asked for again next time.
         if (png is null || lastError is not null)
@@ -80,11 +98,50 @@ public sealed class MrmsSource : IRadarSource
             throw new InvalidOperationException("An MRMS tile could not be fetched for " + timeUtc.ToString("HH:mm", CultureInfo.InvariantCulture) + " UTC" + (lastError is null ? string.Empty : ": " + lastError.Message), lastError);
         }
 
-        return png;
+        return new RadarOverlay(png, Provisional: types is null);
     }
 
-    /// <summary>Repaints the tile service's MRMS colours in <see cref="RadarColours"/> of the same reflectivity; anything else is left as it is.</summary>
-    public static void Recolour(SKBitmap bitmap) => RadarColours.Repaint(bitmap, Ramp);
+    /// <summary>The rain or snow under each pixel of the window's data image.</summary>
+    public static Func<int, int, PrecipKind> KindsFor(RadarViewport viewport, PrecipTypeGrid types)
+    {
+        var (cx, cy) = WebMercator.ToWorld(viewport.Latitude, viewport.Longitude, viewport.DataZoom);
+        var left = cx - (viewport.DataWidth / 2.0);
+        var top = cy - (viewport.DataHeight / 2.0);
+        var lons = new double[viewport.DataWidth];
+        var lats = new double[viewport.DataHeight];
+        for (var x = 0; x < lons.Length; x++)
+        {
+            lons[x] = WebMercator.FromWorld(left + x + 0.5, top, viewport.DataZoom).Longitude;
+        }
+
+        for (var y = 0; y < lats.Length; y++)
+        {
+            lats[y] = WebMercator.FromWorld(left, top + y + 0.5, viewport.DataZoom).Latitude;
+        }
+
+        return (x, y) => x < lons.Length && y < lats.Length ? types.At(lats[y], lons[x]) : PrecipKind.None;
+    }
+
+    /// <summary>
+    /// Repaints the tile service's MRMS colours in <see cref="RadarColours"/> of the same reflectivity, in the snow
+    /// ramp where <paramref name="kindAt"/> says snow and the rain ramp everywhere else; anything else is left as it is.
+    /// </summary>
+    public static void Recolour(SKBitmap bitmap, Func<int, int, PrecipKind>? kindAt = null)
+    {
+        var pixels = bitmap.Pixels;
+        var width = bitmap.Width;
+        for (var i = 0; i < pixels.Length; i++)
+        {
+            var p = pixels[i];
+            if (p.Alpha == 0xFF && Index.TryGetValue((uint)p & 0xFFFFFF, out var step))
+            {
+                var snow = kindAt is not null && kindAt(i % width, i / width) == PrecipKind.Snow;
+                pixels[i] = new SKColor(0xFF000000 | (snow ? RadarColours.SnowRamp : RadarColours.Ramp)[step]);
+            }
+        }
+
+        bitmap.Pixels = pixels;
+    }
 
     // The Mesonet's published mrms_lcref lookup table (GIS/rasters.php),
     // 11 dBZ to 80 dBZ in half-dBZ steps. MRMS is transparent below that.
@@ -106,5 +163,6 @@ public sealed class MrmsSource : IRadarSource
         0xC0C0C0, 0xB9B9B9, 0xB3B3B3, 0xACACAC, 0xA6A6A6, 0xA0A0A0, 0x999999, 0x939393, 0x8D8D8D
     };
 
-    private static readonly Dictionary<uint, uint> Ramp = MrmsRamp.Zip(RadarColours.Ramp).ToDictionary(p => p.First, p => p.Second);
+    // Each MRMS colour's step on the ramp (half dBZ from 11 dBZ).
+    private static readonly Dictionary<uint, int> Index = MrmsRamp.Select((c, i) => (c, i)).ToDictionary(p => p.c, p => p.i);
 }

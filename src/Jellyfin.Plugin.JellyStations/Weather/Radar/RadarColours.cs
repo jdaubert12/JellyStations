@@ -6,7 +6,8 @@ namespace Jellyfin.Plugin.JellyStations.Weather.Radar;
 /// The colours every US radar picture is painted in, so the live loop, the forecast and the legend read alike.
 /// It is the NWS NEXRAD ramp except at the light end: there the NWS colours are steel blue and pale cyan, which on
 /// television reads as snow, so light rain is a soft green that deepens into the ramp's green at 21 dBZ.
-/// The radar is reflectivity only: rain and snow are painted alike, by how strong the echo is.
+/// Snow, where MRMS flags it, has its own ramp in blues: snow echoes are weaker than rain for the same amount
+/// falling, so the snow ramp runs from pale blue to deep blue over 11 to 35 dBZ and only then into violet.
 /// </summary>
 public static class RadarColours
 {
@@ -52,17 +53,33 @@ public static class RadarColours
         0x4761A0, 0x435E9F, 0x415B9E, 0x4361A2, 0x4568A6, 0x486FAA
     };
 
+    // dBZ and colour stops the snow ramp is drawn between.
+    private static readonly (double Dbz, uint Rgb)[] SnowStops =
+    {
+        (11, 0xA6D8FF), (16, 0x7DBEFF), (21, 0x4F97F5), (26, 0x2A6CE0), (31, 0x1C44B8), (36, 0x3A2CA6), (42, 0x7B3FD0), (50, 0xC27BF5), (80, 0xE9C8FF)
+    };
+
     /// <summary>Lightest echo painted at all; the live mosaic is transparent below it.</summary>
     public const double FirstDbz = 11;
 
     /// <summary>The ramp from <see cref="FirstDbz"/> to 80 dBZ in half-dBZ steps.</summary>
     public static readonly uint[] Ramp = BuildRamp();
 
+    /// <summary>The snow ramp, on the same steps as <see cref="Ramp"/>.</summary>
+    public static readonly uint[] SnowRamp = BuildSnowRamp();
+
     /// <summary>The colour of a reflectivity, clamped to the ramp.</summary>
     public static SKColor At(double dbz)
     {
         var i = (int)Math.Round((dbz - FirstDbz) * 2);
         return new SKColor(0xFF000000 | Ramp[Math.Clamp(i, 0, Ramp.Length - 1)]);
+    }
+
+    /// <summary>The snow colour of a reflectivity, clamped to the ramp.</summary>
+    public static SKColor SnowAt(double dbz)
+    {
+        var i = (int)Math.Round((dbz - FirstDbz) * 2);
+        return new SKColor(0xFF000000 | SnowRamp[Math.Clamp(i, 0, SnowRamp.Length - 1)]);
     }
 
     /// <summary>Swaps every opaque pixel whose colour is a key of <paramref name="map"/>; a value of 0 makes it transparent.</summary>
@@ -88,6 +105,28 @@ public static class RadarColours
     {
         var ramp = (uint[])NexradRamp.Clone();
         Array.Copy(LightRain, ramp, LightRain.Length);
+        return ramp;
+    }
+
+    private static uint[] BuildSnowRamp()
+    {
+        var ramp = new uint[NexradRamp.Length];
+        for (var i = 0; i < ramp.Length; i++)
+        {
+            var dbz = FirstDbz + (i * 0.5);
+            var k = 1;
+            while (k < SnowStops.Length - 1 && SnowStops[k].Dbz < dbz)
+            {
+                k++;
+            }
+
+            var (d0, c0) = SnowStops[k - 1];
+            var (d1, c1) = SnowStops[k];
+            var t = Math.Clamp((dbz - d0) / (d1 - d0), 0, 1);
+            uint Mix(int shift) => (uint)Math.Round((((c0 >> shift) & 0xFF) * (1 - t)) + (((c1 >> shift) & 0xFF) * t)) << shift;
+            ramp[i] = Mix(16) | Mix(8) | Mix(0);
+        }
+
         return ramp;
     }
 
