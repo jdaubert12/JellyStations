@@ -371,6 +371,8 @@ public sealed class FfmpegRestreamer : IDisposable
 
         public FfmpegArgsBuilder.UpNextCardInput? UpNext { get; init; }
 
+        public FfmpegArgsBuilder.UpNextCardInput? NowPlaying { get; init; }
+
         public FfmpegArgsBuilder.SubtitleInput? Subtitles { get; init; }
 
         public string? SoftwareReason { get; init; }
@@ -435,6 +437,7 @@ public sealed class FfmpegRestreamer : IDisposable
         var overlay = OverlayInput();
         var profile = EffectiveProfile();
         var upNext = await UpNextInputAsync(entry, length, part.IsLast || cut, profile, ct).ConfigureAwait(false);
+        var nowPlaying = await NowPlayingInputAsync(entry, startUtc - entry.StartUtc, length, upNext?.Windows, profile, ct).ConfigureAwait(false);
         string? softwareReason = null;
         var softwareAfterFailure = false;
         if (profile.HardwareDecode.Length > 0)
@@ -470,7 +473,7 @@ public sealed class FfmpegRestreamer : IDisposable
         // is deinterlaced like a flagged one, with the field order the check saw.
         var foundFields = profile.DeinterlacesByFile ? _interlace?.FoundFieldOrder(part.Part) : null;
         var audio = PlanAudio(tsOffset, length);
-        var args = FfmpegArgsBuilder.ForSource(part.Part.Path, part.Part.HasAudio, part.Part.AudioStreamIndex, transfer, part.Seek, length, tsOffset, profile, overlay, part.Part.VideoCodec, upNext, subtitles, part.Part.IsInterlaced || foundFields is not null, foundFields, audio);
+        var args = FfmpegArgsBuilder.ForSource(part.Part.Path, part.Part.HasAudio, part.Part.AudioStreamIndex, transfer, part.Seek, length, tsOffset, profile, overlay, part.Part.VideoCodec, upNext, subtitles, part.Part.IsInterlaced || foundFields is not null, foundFields, audio, nowPlaying);
         PrepareNextSubtitles(entry, ct);
         if (profile.DeinterlacesByFile && _interlace is not null && NextProgramAfter(entry)?.Item is { } upcoming)
         {
@@ -496,6 +499,7 @@ public sealed class FfmpegRestreamer : IDisposable
             },
             Overlay = overlay,
             UpNext = upNext,
+            NowPlaying = nowPlaying,
             Subtitles = subtitles,
             SoftwareReason = softwareReason,
             SoftwareAfterFailure = softwareAfterFailure,
@@ -513,10 +517,11 @@ public sealed class FfmpegRestreamer : IDisposable
         var profile = launch.Profile;
         var hardwareDecode = profile.HardwareDecode.Length > 0;
         var upNext = launch.UpNext;
+        var nowPlaying = launch.NowPlaying;
         var subtitles = launch.Subtitles;
         var foundFields = launch.FoundFields;
         _logger.LogInformation(
-            "JellyStations [{Station}]: playing {Title}{Part} from {Seek} ({Remaining} remaining){Warm}{Hdr}{Hw}{Card}{Subs}{Deint}",
+            "JellyStations [{Station}]: playing {Title}{Part} from {Seek} ({Remaining} remaining){Warm}{Hdr}{Hw}{NowCard}{Card}{Subs}{Deint}",
             _stationName,
             item.DisplayTitle,
             item.IsMultiPart ? " part " + (part.Index + 1) + "/" + item.Parts.Count : string.Empty,
@@ -525,6 +530,7 @@ public sealed class FfmpegRestreamer : IDisposable
             warm is null ? string.Empty : string.Create(CultureInfo.InvariantCulture, $", warm start ({warm.Feed.Held.TotalSeconds:0.0} s ready)"),
             profile.IsHdrOutput ? (part.Part.IsHdr ? ", HDR10 out" : ", SDR source into HDR10") : launch.Tonemap ? ", tone mapping HDR to SDR" : string.Empty,
             hardwareDecode ? ", " + profile.HardwareDecode + " decoding" : launch.SoftwareReason is null ? string.Empty : ", software decoding (" + launch.SoftwareReason + ")",
+            nowPlaying is null ? string.Empty : ", now playing card at " + nowPlaying.Windows[0].From.ToString("0", CultureInfo.InvariantCulture) + "s",
             upNext is null ? string.Empty : ", up next card at " + string.Join(", ", upNext.Windows.Select(w => w.From.ToString("0", CultureInfo.InvariantCulture) + "s")),
             subtitles is null ? (part.Part.HasSubtitles ? ", subtitles unavailable" : string.Empty) : subtitles.IsBitmap ? ", bitmap subtitles" : ", subtitles burned in",
             foundFields is not null ? ", deinterlacing (interlacing found in the picture, " + foundFields + ")" : profile.Deinterlaces(part.Part.IsInterlaced) ? ", deinterlacing" : string.Empty);
@@ -609,9 +615,9 @@ public sealed class FfmpegRestreamer : IDisposable
             return;
         }
 
-        if (quickFailure && upNext is not null)
+        if (quickFailure && (upNext is not null || nowPlaying is not null))
         {
-            // The card overlay is the newest thing in the graph: drop it for this session and replay.
+            // The card overlays are the newest things in the graph: drop them for this session and replay.
             _upNextSupported = false;
             _logger.LogWarning("JellyStations [{Station}]: ffmpeg exited with {Code} with the up next card; continuing without it", _stationName, exitCode);
             Fault("Up next card failed (ffmpeg exit " + exitCode + "); disabled until the stream restarts" + Detail(_lastStderr));
@@ -972,15 +978,51 @@ public sealed class FfmpegRestreamer : IDisposable
         }
 
         var spec = UpNextCard.Spec(next, _upNext, _zone, profile);
+        return await CardInputAsync(entry, spec, string.Empty, windows, "up next", ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The "Now playing" card for the segment about to play, rendered to a PNG, or null when the card or its start
+    /// option is off, its window is not in this segment (see <see cref="UpNextCard.StartWindow"/>), or rendering failed.
+    /// </summary>
+    private async Task<FfmpegArgsBuilder.UpNextCardInput?> NowPlayingInputAsync(ScheduleEntry entry, TimeSpan intoProgram, TimeSpan segmentLength, IReadOnlyList<(double From, double To)>? endWindows, EncodingProfile profile, CancellationToken ct)
+    {
+        if (!_upNext.Enabled || !_upNext.ShowAtStart || !_upNextSupported || entry.Kind != EntryKind.Program || entry.Item is null)
+        {
+            return null;
+        }
+
+        if (UpNextCard.StartWindow(intoProgram, segmentLength, _upNext, endWindows) is not { } window)
+        {
+            return null;
+        }
+
+        var spec = UpNextCard.Spec(entry, _upNext, _zone, profile, nowPlaying: true);
+        var card = await CardInputAsync(entry, spec, NowPlayingCardSuffix, new[] { window }, "now playing", ct).ConfigureAwait(false);
+        return card is null ? null : card with { FadeName = "fadenow" };
+    }
+
+    /// <summary>Added to the file name of a program's "Now playing" card, next to its "Up next" card.</summary>
+    private const string NowPlayingCardSuffix = "-now";
+
+    /// <summary>
+    /// Renders a card for the program <paramref name="entry"/> into the cards folder (named after the program's start,
+    /// plus <paramref name="suffix"/>), falling back to one without artwork, and disables the cards for the session
+    /// when even that fails. Cards of earlier programs are deleted; both of this program's are kept.
+    /// </summary>
+    private async Task<FfmpegArgsBuilder.UpNextCardInput?> CardInputAsync(ScheduleEntry entry, UpNextCardSpec spec, string suffix, IReadOnlyList<(double From, double To)> windows, string what, CancellationToken ct)
+    {
         var prefix = _stationId.ToString("N") + "-";
-        var path = Path.Combine(_cardsDir, prefix + new DateTimeOffset(entry.StartUtc, TimeSpan.Zero).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) + ".png");
+        var stem = prefix + new DateTimeOffset(entry.StartUtc, TimeSpan.Zero).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+        var path = Path.Combine(_cardsDir, stem + suffix + ".png");
         try
         {
             Directory.CreateDirectory(_cardsDir);
-            // The previous program's ffmpeg has exited, so its card is no longer being read.
+            // The previous program's ffmpeg has exited, so its cards are no longer being read.
             foreach (var old in Directory.EnumerateFiles(_cardsDir, prefix + "*.png"))
             {
-                if (!string.Equals(old, path, StringComparison.Ordinal))
+                var name = Path.GetFileName(old);
+                if (!string.Equals(name, stem + ".png", StringComparison.Ordinal) && !string.Equals(name, stem + NowPlayingCardSuffix + ".png", StringComparison.Ordinal))
                 {
                     File.Delete(old);
                 }
@@ -994,7 +1036,7 @@ public sealed class FfmpegRestreamer : IDisposable
         var rendered = await RenderCardAsync(spec, path, ct).ConfigureAwait(false);
         if (!rendered && spec.ThumbnailPath is not null && await RenderCardAsync(spec with { ThumbnailPath = null }, path, ct).ConfigureAwait(false))
         {
-            _logger.LogWarning("JellyStations [{Station}]: the artwork for {Title} could not be drawn on the up next card; card drawn without it", _stationName, next.Item!.DisplayTitle);
+            _logger.LogWarning("JellyStations [{Station}]: the artwork for {Title} could not be drawn on the {What} card; card drawn without it", _stationName, spec.Title, what);
             rendered = true;
         }
 
@@ -1004,7 +1046,7 @@ public sealed class FfmpegRestreamer : IDisposable
         }
 
         _upNextSupported = false;
-        _logger.LogWarning("JellyStations [{Station}]: ffmpeg could not render the up next card; disabled until the stream restarts: {Error}", _stationName, _lastCardError);
+        _logger.LogWarning("JellyStations [{Station}]: ffmpeg could not render the {What} card; disabled until the stream restarts: {Error}", _stationName, what, _lastCardError);
         Fault("Up next card could not be rendered; disabled until the stream restarts" + Detail(_lastCardError));
         return null;
     }

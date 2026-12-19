@@ -47,6 +47,12 @@ public static partial class FfmpegArgsBuilder
 
         public UpNextCardAnimation Animation { get; init; } = UpNextCardAnimation.None;
 
+        /// <summary>
+        /// The name of the card's fade filter, which its sendcmd commands address. sendcmd reaches every filter of
+        /// that name in the graph, so the "Now playing" card gets its own and the two cards never steer each other.
+        /// </summary>
+        public string FadeName { get; init; } = "fade";
+
         public bool Fades => Animation is UpNextCardAnimation.Fade or UpNextCardAnimation.FadeAndSlide;
 
         public bool Slides => Animation is UpNextCardAnimation.Slide or UpNextCardAnimation.FadeAndSlide;
@@ -69,8 +75,8 @@ public static partial class FfmpegArgsBuilder
         /// AnimationSeconds of each window, down over the last. TI is sendcmd's 0..1 position inside the interval.
         /// </summary>
         public string FadeCommands => string.Join(";", Windows.Select(w =>
-            N(w.From) + "-" + N(w.From + AnimationSeconds) + " [expr] colorchannelmixer@fade aa TI, [leave] colorchannelmixer@fade aa 1;"
-            + N(w.To - AnimationSeconds) + "-" + N(w.To) + " [expr] colorchannelmixer@fade aa 1-TI, [leave] colorchannelmixer@fade aa 0"));
+            N(w.From) + "-" + N(w.From + AnimationSeconds) + " [expr] colorchannelmixer@" + FadeName + " aa TI, [leave] colorchannelmixer@" + FadeName + " aa 1;"
+            + N(w.To - AnimationSeconds) + "-" + N(w.To) + " [expr] colorchannelmixer@" + FadeName + " aa 1-TI, [leave] colorchannelmixer@" + FadeName + " aa 0"));
     }
 
     /// <summary>
@@ -129,8 +135,8 @@ public static partial class FfmpegArgsBuilder
     }
 
     /// <summary>Arguments to play an item's (first) file from an offset, normalized to the profile, as real-time MPEG-TS on stdout.</summary>
-    public static List<string> ForFile(PlayableItem item, TimeSpan seek, TimeSpan? duration, TimeSpan tsOffset, EncodingProfile p, LogoOverlayInput? overlay = null, UpNextCardInput? upNext = null, SubtitleInput? subtitles = null)
-        => ForSource(item.Path, item.HasAudio, item.AudioStreamIndex, item.HdrTransfer, seek, duration, tsOffset, p, overlay, item.VideoCodec, upNext, subtitles, item.IsInterlaced);
+    public static List<string> ForFile(PlayableItem item, TimeSpan seek, TimeSpan? duration, TimeSpan tsOffset, EncodingProfile p, LogoOverlayInput? overlay = null, UpNextCardInput? upNext = null, SubtitleInput? subtitles = null, UpNextCardInput? nowPlaying = null)
+        => ForSource(item.Path, item.HasAudio, item.AudioStreamIndex, item.HdrTransfer, seek, duration, tsOffset, p, overlay, item.VideoCodec, upNext, subtitles, item.IsInterlaced, nowPlaying: nowPlaying);
 
     /// <summary>Arguments to play one file (an item, or one part of a multi-part item) from an offset.</summary>
     /// <param name="hdrTransfer">The source's HDR transfer ("smpte2084" or "arib-std-b67") to tone map from; null or empty for SDR.</param>
@@ -140,7 +146,8 @@ public static partial class FfmpegArgsBuilder
     /// <param name="interlaced">True when the file's video is interlaced; the profile's deinterlace mode decides what is done about it.</param>
     /// <param name="fieldOrder">"tff" or "bff" when the field order is known from a look at the picture (the frames of such a file carry no flags to read it from); null to go by the frames.</param>
     /// <param name="audio">Where the sound starts and ends (see <see cref="AudioWindow"/>); needs <paramref name="duration"/>.</param>
-    public static List<string> ForSource(string path, bool hasAudio, int? audioStreamIndex, string? hdrTransfer, TimeSpan seek, TimeSpan? duration, TimeSpan tsOffset, EncodingProfile p, LogoOverlayInput? overlay = null, string? videoCodec = null, UpNextCardInput? upNext = null, SubtitleInput? subtitles = null, bool interlaced = false, string? fieldOrder = null, AudioWindow? audio = null)
+    /// <param name="nowPlaying">A "Now playing" card to draw near the start of the program, or null.</param>
+    public static List<string> ForSource(string path, bool hasAudio, int? audioStreamIndex, string? hdrTransfer, TimeSpan seek, TimeSpan? duration, TimeSpan tsOffset, EncodingProfile p, LogoOverlayInput? overlay = null, string? videoCodec = null, UpNextCardInput? upNext = null, SubtitleInput? subtitles = null, bool interlaced = false, string? fieldOrder = null, AudioWindow? audio = null, UpNextCardInput? nowPlaying = null)
     {
         var args = new List<string>();
         Common(args);
@@ -170,6 +177,14 @@ public static partial class FfmpegArgsBuilder
             args.Add(upNext.Path);
         }
 
+        var nowIndex = -1;
+        if (nowPlaying is not null)
+        {
+            nowIndex = nextIndex++;
+            args.Add("-i");
+            args.Add(nowPlaying.Path);
+        }
+
         if (duration.HasValue && duration.Value > TimeSpan.Zero)
         {
             args.Add("-t");
@@ -187,13 +202,13 @@ public static partial class FfmpegArgsBuilder
         var audioMap = needSilence ? "1:a:0" : "0:a:" + (audioStreamIndex ?? 0).ToString(CultureInfo.InvariantCulture) + "?";
         // Input seeking (-ss before -i) is only applied past half a second; the subtitle file keeps the file's own clock.
         var subtitleSeek = seek > InputSeekThreshold ? seek : TimeSpan.Zero;
-        if (overlay is null && upNext is null && subtitles?.IsBitmap != true)
+        if (overlay is null && upNext is null && nowPlaying is null && subtitles?.IsBitmap != true)
         {
             AddFilteredStreams(args, "0:v:0", audioMap, VideoFilter(p, hdrTransfer, subtitles, subtitleSeek, interlaced, fieldOrder) + EncoderUploadSuffix(p));
         }
         else
         {
-            AddGraphStreams(args, p, ComposeFilter(p, hdrTransfer, overlay, logoIndex, upNext, cardIndex, subtitles, subtitleSeek, interlaced, fieldOrder), "v", audioMap);
+            AddGraphStreams(args, p, ComposeFilter(p, hdrTransfer, overlay, logoIndex, upNext, cardIndex, subtitles, subtitleSeek, interlaced, fieldOrder, nowPlaying, nowIndex), "v", audioMap);
         }
 
         // A run with a set length gets its sound padded with silence to that length: the next run's timestamps follow
@@ -204,11 +219,12 @@ public static partial class FfmpegArgsBuilder
     }
 
     /// <summary>
-    /// Normalized video with, in order, the logo bug and the "Up next" card drawn over it. The card is a finished
-    /// image: it only needs placing and switching on for its window (the overlay filter's enable expression, in
-    /// seconds since the segment started; -output_ts_offset is applied later, at the muxer).
+    /// Normalized video with, in order, the logo bug, the "Now playing" card and the "Up next" card drawn over it.
+    /// A card is a finished image: it only needs placing and switching on for its window (the overlay filter's
+    /// enable expression, in seconds since the segment started; -output_ts_offset is applied later, at the muxer).
+    /// The two cards never show at once, so each is its own overlay, switched on only for its own windows.
     /// </summary>
-    public static string ComposeFilter(EncodingProfile p, string? hdrTransfer, LogoOverlayInput? overlay, int logoIndex, UpNextCardInput? upNext, int cardIndex, SubtitleInput? subtitles = null, TimeSpan subtitleSeek = default, bool interlaced = false, string? fieldOrder = null)
+    public static string ComposeFilter(EncodingProfile p, string? hdrTransfer, LogoOverlayInput? overlay, int logoIndex, UpNextCardInput? upNext, int cardIndex, SubtitleInput? subtitles = null, TimeSpan subtitleSeek = default, bool interlaced = false, string? fieldOrder = null, UpNextCardInput? nowPlaying = null, int nowIndex = -1)
     {
         var sb = new StringBuilder();
         if (subtitles?.IsBitmap == true)
@@ -239,19 +255,15 @@ public static partial class FfmpegArgsBuilder
             current = "ov1";
         }
 
+        if (nowPlaying is not null)
+        {
+            AppendCard(sb, p, nowPlaying, nowIndex, current, "nowcard", "ovnow");
+            current = "ovnow";
+        }
+
         if (upNext is not null)
         {
-            // Fade: the still is turned into a frame-per-tick stream inside the graph (loop + setpts, ended by trim
-            // just after the last window so the stream does not outlive the program) and sendcmd steers its alpha
-            // frame by frame. Looping the PNG as a second demuxed input (-loop 1) instead drew the card seconds
-            // late on the live stream, though never in a standalone run, so the card never leaves the graph.
-            // Slide: the overlay's x expression parks the card off the nearest side edge and brings it in. The
-            // enable window still gates both.
-            var cardChain = (upNext.Fades
-                ? $"format=rgba,loop=loop=-1:size=1:start=0,settb=1/{p.Fps},setpts=N/({p.Fps}*TB),trim=end={upNext.CardStreamEnd},sendcmd=c='{upNext.FadeCommands}',colorchannelmixer@fade=aa=0"
-                : "format=rgba") + StillToOutput(p);
-            var position = upNext.Slides ? SlidingPosition(p, upNext) : CornerPosition(p, upNext.Corner);
-            sb.Append(CultureInfo.InvariantCulture, $";[{cardIndex}:v]{cardChain}[card];[{current}][card]overlay={position}:format={OverlayFormat(p)}:enable='{upNext.EnableExpression}'[ov2]");
+            AppendCard(sb, p, upNext, cardIndex, current, "card", "ov2");
             current = "ov2";
         }
 
@@ -260,6 +272,23 @@ public static partial class FfmpegArgsBuilder
         var last = graph.LastIndexOf("[" + current + "]", StringComparison.Ordinal);
         graph = graph[..last];
         return p.IsVaapiEncoder ? graph + "[ov];[ov]" + EncoderUploadSuffix(p).TrimStart(',') + "[v]" : graph + "[v]";
+    }
+
+    /// <summary>
+    /// One card's chain and its timed overlay. Fade: the still is turned into a frame-per-tick stream inside the
+    /// graph (loop + setpts, ended by trim just after the last window so the stream does not outlive the program)
+    /// and sendcmd steers its alpha frame by frame. Looping the PNG as a second demuxed input (-loop 1) instead drew
+    /// the card seconds late on the live stream, though never in a standalone run, so the card never leaves the
+    /// graph. Slide: the overlay's x expression parks the card off the nearest side edge and brings it in. The
+    /// enable window still gates both.
+    /// </summary>
+    private static void AppendCard(StringBuilder sb, EncodingProfile p, UpNextCardInput card, int index, string under, string label, string output)
+    {
+        var cardChain = (card.Fades
+            ? $"format=rgba,loop=loop=-1:size=1:start=0,settb=1/{p.Fps},setpts=N/({p.Fps}*TB),trim=end={card.CardStreamEnd},sendcmd=c='{card.FadeCommands}',colorchannelmixer@{card.FadeName}=aa=0"
+            : "format=rgba") + StillToOutput(p);
+        var position = card.Slides ? SlidingPosition(p, card) : CornerPosition(p, card.Corner);
+        sb.Append(CultureInfo.InvariantCulture, $";[{index}:v]{cardChain}[{label}];[{under}][{label}]overlay={position}:format={OverlayFormat(p)}:enable='{card.EnableExpression}'[{output}]");
     }
 
     /// <summary>overlay x:y for a corner, with a small margin that scales with the picture.</summary>

@@ -419,10 +419,18 @@
         checkboxHtml(p + 'thumb', 'Show the poster or episode thumbnail') +
         checkboxHtml(p + 'times', 'Show the start and end time') +
         checkboxHtml(p + 'clock24', '24-hour clock (20:00 instead of 8:00 PM)') +
+        checkboxHtml(p + 'start', 'Also show a "Now playing" card when each program starts', 'The same card with the program that has just begun, for the seconds above. Skipped when you tune in after it, and on programs too short to keep it clear of the "Up next" card.') +
+        '<div id="' + p + 'startopts" class="tvs-grid2 tvs-hidden">' +
+          inputHtml(p + 'startdelay', 'Appears after the start (seconds)', 'number', { min: LIMITS.upNextStartDelaySeconds.min, max: LIMITS.upNextStartDelaySeconds.max, step: 1 }) +
+        '</div>' +
       '</div>';
     const q = name => container.querySelector('#' + p + name);
-    const sync = () => show(q('opts'), q('on').checked);
+    const sync = () => {
+      show(q('opts'), q('on').checked);
+      show(q('startopts'), q('start').checked);
+    };
     q('on').addEventListener('change', sync);
+    q('start').addEventListener('change', sync);
     return {
       set(cfg) {
         const c = normalizeUpNextCard(Object.assign({}, cfg || {}));
@@ -436,6 +444,8 @@
         q('thumb').checked = c.ShowThumbnail;
         q('times').checked = c.ShowTimes;
         q('clock24').checked = c.TwentyFourHourClock;
+        q('start').checked = c.ShowAtStart;
+        q('startdelay').value = c.StartDelaySeconds;
         sync();
       },
       get() {
@@ -449,7 +459,9 @@
           Opacity: q('opacity').value,
           ShowThumbnail: q('thumb').checked,
           ShowTimes: q('times').checked,
-          TwentyFourHourClock: q('clock24').checked
+          TwentyFourHourClock: q('clock24').checked,
+          ShowAtStart: q('start').checked,
+          StartDelaySeconds: q('startdelay').value
         });
       }
     };
@@ -469,9 +481,12 @@
     return o.Enabled ? 'on, ' + CORNER_LABEL[o.Corner] + ', ' + o.HeightPercent + '% high at ' + o.Opacity + '% opacity' : 'off';
   }
 
-  /** "off" or "on, bottom right, 1h, 30m, 30s before the end for 10 s". */
+  /** "off" or "on, bottom right, 1h, 30m, 30s before the end for 10 s", plus ", now playing 5 s after the start" when that is on. */
   function describeUpNext(c) {
-    return c.Enabled ? 'on, ' + CORNER_LABEL[c.Corner] + ', ' + formatLeadTimes(c.LeadTimesSeconds) + ' before the end for ' + c.ShowSeconds + ' s' : 'off';
+    return c.Enabled
+      ? 'on, ' + CORNER_LABEL[c.Corner] + ', ' + formatLeadTimes(c.LeadTimesSeconds) + ' before the end for ' + c.ShowSeconds + ' s' +
+        (c.ShowAtStart ? ', now playing ' + c.StartDelaySeconds + ' s after the start' : '')
+      : 'off';
   }
 
   // ------------------------------------------------------------------------------------------
@@ -523,6 +538,7 @@
     upNextShowSeconds: { min: 3, max: 60, def: 10 },
     upNextHeightPercent: { min: 8, max: 30, def: 14 },
     upNextOpacity: { min: 30, max: 100, def: 85 },
+    upNextStartDelaySeconds: { min: 0, max: 120, def: 5 },
     weatherScreenSeconds: { min: 4, max: 60, def: 10 },
     weatherTitleCardSeconds: { min: 1, max: 10, def: 3 },
     weatherGuideEntryMinutes: { min: 15, max: 240, def: 60 },
@@ -1603,6 +1619,11 @@
     card.ShowThumbnail = card.ShowThumbnail !== false;
     card.ShowTimes = card.ShowTimes !== false;
     card.TwentyFourHourClock = !!card.TwentyFourHourClock;
+    card.ShowAtStart = !!card.ShowAtStart;
+    // clampTo would read 0 (straight away) as missing and put the default back.
+    const delay = parseInt(card.StartDelaySeconds, 10);
+    const delayLimit = LIMITS.upNextStartDelaySeconds;
+    card.StartDelaySeconds = isNaN(delay) ? delayLimit.def : Math.min(delayLimit.max, Math.max(delayLimit.min, delay));
     return card;
   }
 

@@ -19,7 +19,8 @@ public enum UpNextCardAnimation
 /// An "Up next" card drawn over the picture shortly before a program ends: the next program's title, its artwork
 /// and the time it starts and ends. Burned into the stream by the plugin's ffmpeg, so every viewer sees it and it
 /// stays in step with the picture whatever the client's HLS latency. Off by default: like the logo overlay, it
-/// costs encoder CPU for the whole program, not just while the card shows.
+/// costs encoder CPU for the whole program, not just while the card shows. Optionally a "Now playing" card with the
+/// same look names the program a few seconds after it starts (<see cref="ShowAtStart"/>).
 /// </summary>
 public sealed class UpNextCardConfig
 {
@@ -29,6 +30,8 @@ public sealed class UpNextCardConfig
     public const int DefaultOpacity = 85;
     public const int MaxLeadSeconds = 6 * 60 * 60;
     public const int MaxLeadTimes = 8;
+    public const int DefaultStartDelaySeconds = 5;
+    public const int MaxStartDelaySeconds = 120;
 
     public bool Enabled { get; set; }
 
@@ -51,14 +54,23 @@ public sealed class UpNextCardConfig
     /// <summary>Background opacity in percent, 30-100.</summary>
     public int Opacity { get; set; } = DefaultOpacity;
 
-    /// <summary>Show the next program's poster or episode thumbnail.</summary>
+    /// <summary>Show the program's poster or episode thumbnail.</summary>
     public bool ShowThumbnail { get; set; } = true;
 
-    /// <summary>Show when the next program starts and ends.</summary>
+    /// <summary>Show when the program starts and ends.</summary>
     public bool ShowTimes { get; set; } = true;
 
     /// <summary>Times as 20:00 rather than 8:00 PM.</summary>
     public bool TwentyFourHourClock { get; set; }
+
+    /// <summary>
+    /// Also show a "Now playing" card for the program that just began, <see cref="StartDelaySeconds"/> after it
+    /// starts, for <see cref="ShowSeconds"/>, with the same corner, look and animation. Off by default.
+    /// </summary>
+    public bool ShowAtStart { get; set; }
+
+    /// <summary>How long after the program starts the "Now playing" card appears, 0-120 s.</summary>
+    public int StartDelaySeconds { get; set; } = DefaultStartDelaySeconds;
 
     /// <summary>The shortest lead time: the card's last showing must end with the program.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
@@ -80,6 +92,7 @@ public sealed class UpNextCardConfig
         ShowSeconds = Math.Clamp(ShowSeconds, 3, Math.Min(60, ShortestLeadSeconds));
         HeightPercent = Math.Clamp(HeightPercent, 8, 30);
         Opacity = Math.Clamp(Opacity, 30, 100);
+        StartDelaySeconds = Math.Clamp(StartDelaySeconds, 0, MaxStartDelaySeconds);
         if (!Enum.IsDefined(Corner))
         {
             Corner = LogoCorner.BottomRight;
