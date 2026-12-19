@@ -619,8 +619,9 @@ public sealed class FfmpegRestreamer : IDisposable
         {
             // The card overlays are the newest things in the graph: drop them for this session and replay.
             _upNextSupported = false;
-            _logger.LogWarning("JellyStations [{Station}]: ffmpeg exited with {Code} with the up next card; continuing without it", _stationName, exitCode);
-            Fault("Up next card failed (ffmpeg exit " + exitCode + "); disabled until the stream restarts" + Detail(_lastStderr));
+            var cards = upNext is null ? "Now playing card" : nowPlaying is null ? "Up next card" : "Up next and Now playing cards";
+            _logger.LogWarning("JellyStations [{Station}]: ffmpeg exited with {Code} with the {Cards}; continuing without cards", _stationName, exitCode, cards);
+            Fault(cards + " failed (ffmpeg exit " + exitCode + "); cards disabled until the stream restarts" + Detail(_lastStderr));
             return;
         }
 
@@ -1018,7 +1019,8 @@ public sealed class FfmpegRestreamer : IDisposable
         try
         {
             Directory.CreateDirectory(_cardsDir);
-            // The previous program's ffmpeg has exited, so its cards are no longer being read.
+            // Earlier programs' cards can go: ffmpeg reads a card's PNG once, as it starts, so even the program still
+            // playing during a warm start of this one no longer needs its file.
             foreach (var old in Directory.EnumerateFiles(_cardsDir, prefix + "*.png"))
             {
                 var name = Path.GetFileName(old);
@@ -1046,8 +1048,8 @@ public sealed class FfmpegRestreamer : IDisposable
         }
 
         _upNextSupported = false;
-        _logger.LogWarning("JellyStations [{Station}]: ffmpeg could not render the {What} card; disabled until the stream restarts: {Error}", _stationName, what, _lastCardError);
-        Fault("Up next card could not be rendered; disabled until the stream restarts" + Detail(_lastCardError));
+        _logger.LogWarning("JellyStations [{Station}]: ffmpeg could not render the {What} card; cards disabled until the stream restarts: {Error}", _stationName, what, _lastCardError);
+        Fault((what == "now playing" ? "Now playing" : "Up next") + " card could not be rendered; cards disabled until the stream restarts" + Detail(_lastCardError));
         return null;
     }
 

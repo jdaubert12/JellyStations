@@ -113,9 +113,9 @@ card naming the program that has just begun, a set number of seconds (0-120, def
 start: it keeps to the program's own clock, so a viewer who tunes in a little late still sees it at the
 right moment, one who tunes in after it does not, and on a program too short to keep it clear of the
 "Up next" card only the "Up next" card shows. It adds a second overlay, so a little more encoder CPU.
-Like the logo bug, the card is set once for every station under Settings and a
-station overrides it with **Set the "Up next" card for this station**; **Use on every station** in
-Settings drops every station's own card (or bug) so all of them follow the default again.
+Like the logo bug, the card is set once for every station under Settings and a station overrides it
+with **Set the "Up next" card for this station**; **Use on every station** in Settings drops every
+station's own card (or bug) so all of them follow the default again.
 
 ### Content sources and filters
 
