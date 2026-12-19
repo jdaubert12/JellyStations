@@ -1475,10 +1475,18 @@ public sealed class FfmpegRestreamer : IDisposable
         _avSync.BeginRun(_telemetry?.Title ?? "?");
     }
 
+    /// <summary>
+    /// Where the channel's timestamps start. Not zero: an encoder with B-frames gives the first frames decode
+    /// timestamps a few frames before their offset, and a run whose timestamps would go below zero is shifted later
+    /// as a whole by the muxer, so the first program after tune-in ran ~50 ms behind its plan and the next one,
+    /// warm-started on the plan, overlapped it in sound and picture.
+    /// </summary>
+    internal static readonly TimeSpan ClockStart = TimeSpan.FromSeconds(10);
+
     /// <summary>Timestamp offset for the next segment: wall-clock based, but never behind what was already sent.</summary>
     private TimeSpan NextTsOffset()
     {
-        var wall = (DateTime.UtcNow - StartedUtc).TotalSeconds;
+        var wall = (DateTime.UtcNow - StartedUtc + ClockStart).TotalSeconds;
         return TimeSpan.FromSeconds(Math.Max(wall, _tsOffsetFloorSeconds));
     }
 
