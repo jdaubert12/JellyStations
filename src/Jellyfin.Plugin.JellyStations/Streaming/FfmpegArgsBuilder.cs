@@ -73,6 +73,61 @@ public static partial class FfmpegArgsBuilder
             + N(w.To - AnimationSeconds) + "-" + N(w.To) + " [expr] colorchannelmixer@fade aa 1-TI, [leave] colorchannelmixer@fade aa 0"));
     }
 
+    /// <summary>
+    /// Where one run's sound starts and ends, in 48 kHz samples from the run's first frame (before
+    /// -output_ts_offset), so that consecutive runs' AAC frames follow on with neither gap nor overlap. The AAC
+    /// encoder puts a 1024-sample priming frame ahead of the first sample it is given, timestamped before it, and
+    /// pads the last frame out to 1024 samples: left alone, every run's sound began 21 ms before its offset and ended
+    /// a few ms after its length, so each warm program change overlapped the previous program's last audio frame by
+    /// about 27 ms, and players that play sound sample after sample fell that much further behind the picture at
+    /// every change. The window trims the start of the source sound (keeping its timestamps, so lip sync is
+    /// untouched) to where the previous run's frames ended, and ends on a whole frame at or before the run's length.
+    /// </summary>
+    /// <param name="StartSample">The first sample kept: the priming frame covers the 1024 samples before it.</param>
+    /// <param name="EndSample">Where the last frame ends: a whole number of frames after <paramref name="StartSample"/>.</param>
+    /// <param name="EndAbsolute">The same end on the channel's own clock (offset included), where the next run's sound must start.</param>
+    public sealed record AudioWindow(long StartSample, long EndSample, long EndAbsolute)
+    {
+        public const int Rate = 48000;
+
+        /// <summary>Samples in one AAC frame, and in the encoder's priming frame.</summary>
+        public const int FrameSamples = 1024;
+
+        /// <summary>
+        /// The window for a run at <paramref name="tsOffset"/> lasting <paramref name="length"/>, carrying on from
+        /// <paramref name="cursor"/>, where the previous run's sound ended (channel samples), when it ended no more
+        /// than two frames before this offset or up to a second after it. Otherwise (the first run, a cold start after
+        /// a gap) the priming frame starts at the offset. Offset and length are taken as ffmpeg is handed them, to the millisecond.
+        /// </summary>
+        public static AudioWindow Plan(long? cursor, TimeSpan tsOffset, TimeSpan length)
+        {
+            var offset = Samples(tsOffset);
+            var total = Samples(length);
+            long start = FrameSamples;
+            if (cursor is { } c && c - offset >= -2 * FrameSamples && c - offset <= Rate)
+            {
+                // Offsets go to ffmpeg rounded to the millisecond, so the last run may end a hair more than a frame
+                // before this one's offset: the priming frame then starts at the offset, a hole under 1 ms that the
+                // next run's plan does not inherit.
+                start = Math.Max(0, c - offset + FrameSamples);
+            }
+
+            var frames = Math.Max(0, (total - start) / FrameSamples);
+            var end = start + frames * FrameSamples;
+            return new AudioWindow(start, end, offset + end);
+        }
+
+        /// <summary>A time as ffmpeg reads it from <see cref="Sec"/>, in samples.</summary>
+        public static long Samples(TimeSpan t) => (long)Math.Round(double.Parse(Sec(t), CultureInfo.InvariantCulture) * Rate);
+
+        /// <summary>The atrim that applies the window, <paramref name="shift"/> later on the graph's clock (an output seek's skip).</summary>
+        public string Filter(TimeSpan shift = default)
+        {
+            var s = shift > TimeSpan.Zero ? Samples(shift) : 0;
+            return string.Create(CultureInfo.InvariantCulture, $"atrim=start_sample={StartSample + s}:end_sample={EndSample + s}");
+        }
+    }
+
     /// <summary>Arguments to play an item's (first) file from an offset, normalized to the profile, as real-time MPEG-TS on stdout.</summary>
     public static List<string> ForFile(PlayableItem item, TimeSpan seek, TimeSpan? duration, TimeSpan tsOffset, EncodingProfile p, LogoOverlayInput? overlay = null, UpNextCardInput? upNext = null, SubtitleInput? subtitles = null)
         => ForSource(item.Path, item.HasAudio, item.AudioStreamIndex, item.HdrTransfer, seek, duration, tsOffset, p, overlay, item.VideoCodec, upNext, subtitles, item.IsInterlaced);
@@ -84,7 +139,8 @@ public static partial class FfmpegArgsBuilder
     /// <param name="subtitles">Subtitles to burn into the picture, or null.</param>
     /// <param name="interlaced">True when the file's video is interlaced; the profile's deinterlace mode decides what is done about it.</param>
     /// <param name="fieldOrder">"tff" or "bff" when the field order is known from a look at the picture (the frames of such a file carry no flags to read it from); null to go by the frames.</param>
-    public static List<string> ForSource(string path, bool hasAudio, int? audioStreamIndex, string? hdrTransfer, TimeSpan seek, TimeSpan? duration, TimeSpan tsOffset, EncodingProfile p, LogoOverlayInput? overlay = null, string? videoCodec = null, UpNextCardInput? upNext = null, SubtitleInput? subtitles = null, bool interlaced = false, string? fieldOrder = null)
+    /// <param name="audio">Where the sound starts and ends (see <see cref="AudioWindow"/>); needs <paramref name="duration"/>.</param>
+    public static List<string> ForSource(string path, bool hasAudio, int? audioStreamIndex, string? hdrTransfer, TimeSpan seek, TimeSpan? duration, TimeSpan tsOffset, EncodingProfile p, LogoOverlayInput? overlay = null, string? videoCodec = null, UpNextCardInput? upNext = null, SubtitleInput? subtitles = null, bool interlaced = false, string? fieldOrder = null, AudioWindow? audio = null)
     {
         var args = new List<string>();
         Common(args);
@@ -120,8 +176,11 @@ public static partial class FfmpegArgsBuilder
             args.Add(Sec(duration.Value));
         }
 
-        if (needSilence)
+        var limited = duration is { } d && d > TimeSpan.Zero;
+        if (needSilence && !limited)
         {
+            // Without a set length the endless silence ends with the picture. With one, -t ends both, and -shortest
+            // would end the picture where an audio window (which stops on a whole frame) does.
             args.Add("-shortest");
         }
 
@@ -140,7 +199,7 @@ public static partial class FfmpegArgsBuilder
         // A run with a set length gets its sound padded with silence to that length: the next run's timestamps follow
         // on exactly (warm start), so a file whose audio ends before its picture would otherwise leave a hole in the
         // audio alone, which players close by playing the rest of the channel's sound early.
-        Output(args, p, tsOffset, padAudio: duration is { } d && d > TimeSpan.Zero);
+        Output(args, p, tsOffset, padAudio: limited, window: limited ? audio : null);
         return args;
     }
 
@@ -305,7 +364,7 @@ public static partial class FfmpegArgsBuilder
     }
 
     /// <summary>Arguments for a generated slate (color card with optional text and logo).</summary>
-    public static List<string> ForSlate(TimeSpan duration, TimeSpan tsOffset, EncodingProfile p, string background, string? text, string? logoPath)
+    public static List<string> ForSlate(TimeSpan duration, TimeSpan tsOffset, EncodingProfile p, string background, string? text, string? logoPath, AudioWindow? audio = null)
     {
         var args = new List<string>();
         Common(args);
@@ -359,7 +418,7 @@ public static partial class FfmpegArgsBuilder
             AddFilteredStreams(args, "0:v", "1:a", SdrGraphToOutput(p) + EncoderUploadSuffix(p));
         }
 
-        Output(args, p, tsOffset);
+        Output(args, p, tsOffset, padAudio: audio is not null, window: audio);
         return args;
     }
 
@@ -830,8 +889,10 @@ public static partial class FfmpegArgsBuilder
         encoder.StartsWith("lib", StringComparison.OrdinalIgnoreCase) || encoder.EndsWith("_vaapi", StringComparison.OrdinalIgnoreCase);
 
     /// <param name="audioFromGraph">True when the audio stream comes out of -filter_complex, which rules out -af.</param>
-    /// <param name="padAudio">True to pad the sound with silence without end (only for a run cut by -t).</param>
-    private static void Output(List<string> args, EncodingProfile p, TimeSpan tsOffset, bool audioFromGraph = false, bool padAudio = false)
+    /// <param name="padAudio">True to pad the sound with silence without end (only for a run cut by -t or by <paramref name="window"/>).</param>
+    /// <param name="window">Where the sound starts and ends, or null to leave that to the encoder.</param>
+    /// <param name="windowShift">How much later the window lies on the graph's clock: an output seek's skip.</param>
+    private static void Output(List<string> args, EncodingProfile p, TimeSpan tsOffset, bool audioFromGraph = false, bool padAudio = false, AudioWindow? window = null, TimeSpan windowShift = default)
     {
         VideoCodec(args, p);
 
@@ -846,7 +907,7 @@ public static partial class FfmpegArgsBuilder
         if (!audioFromGraph)
         {
             args.Add("-af");
-            args.Add(padAudio ? "aresample=async=1:first_pts=0,apad" : "aresample=async=1:first_pts=0");
+            args.Add("aresample=async=1:first_pts=0" + (padAudio ? ",apad" : string.Empty) + (window is null ? string.Empty : "," + window.Filter(windowShift)));
         }
 
         args.Add("-sn");

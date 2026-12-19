@@ -61,6 +61,9 @@ public sealed class EncoderSnapshot
 
     public string? LastWarning { get; init; }
 
+    /// <summary>What the output's audio and video timestamps showed this session; null before any output.</summary>
+    public AvSyncSnapshot? AvSync { get; init; }
+
     public static bool IsHardwareEncoder(string encoder) =>
         encoder.EndsWith("_qsv", StringComparison.OrdinalIgnoreCase)
         || encoder.EndsWith("_vaapi", StringComparison.OrdinalIgnoreCase)
@@ -171,6 +174,13 @@ public static class StreamHealth
         {
             level = Math.Max(level, 1);
             problems.Add("The encoder fell " + (-min).ToString("0.0", CultureInfo.InvariantCulture) + " s behind real time earlier in this program.");
+        }
+
+        if (s.AvSync is { } av && Math.Abs(av.DriftMs) >= AvSyncMonitor.NoticeableDriftMs)
+        {
+            level = Math.Max(level, 1);
+            var slips = av.Overlaps + av.Gaps;
+            problems.Add(string.Create(CultureInfo.InvariantCulture, $"Audio and video timestamps slipped {slips} time{(slips == 1 ? string.Empty : "s")} this session ({av.Overlaps} overlap{(av.Overlaps == 1 ? string.Empty : "s")}, {av.Gaps} hole{(av.Gaps == 1 ? string.Empty : "s")}{(av.InProgram > 0 ? ", " + av.InProgram + " inside a program" : string.Empty)}): sound may be {Math.Abs(av.DriftMs):0} ms {(av.DriftMs > 0 ? "behind" : "ahead of")} the picture on players that play it continuously. Restarting the encoder clears it. Last: {av.LastIssue}"));
         }
 
         if (s.CpuCores is { } cores && cores > HeavyCpuCores && !s.IsSlate)

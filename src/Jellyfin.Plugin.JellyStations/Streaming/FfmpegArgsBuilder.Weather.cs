@@ -20,7 +20,8 @@ public static partial class FfmpegArgsBuilder
     /// </summary>
     /// <param name="skip">How much of the segment's start to leave out (an output seek: the graph runs through it
     /// as fast as it can, so the clock and every timing in it stay as built).</param>
-    public static List<string> ForWeather(WeatherSegment seg, TimeSpan tsOffset, EncodingProfile p, TimeSpan skip = default)
+    /// <param name="audio">Where the sound starts and ends, counted from the skip (see <see cref="AudioWindow"/>), or null.</param>
+    public static List<string> ForWeather(WeatherSegment seg, TimeSpan tsOffset, EncodingProfile p, TimeSpan skip = default, AudioWindow? audio = null)
     {
         if (seg.Slides.Count == 0)
         {
@@ -73,17 +74,18 @@ public static partial class FfmpegArgsBuilder
         filter.Append(WeatherVideoGraph(seg, p));
         if (joinMusic)
         {
-            filter.Append(';').Append(WeatherAudioGraph(seg, audioStart));
+            filter.Append(';').Append(WeatherAudioGraph(seg, audioStart, audio?.Filter(skip > TimeSpan.FromMilliseconds(40) ? skip : TimeSpan.Zero)));
         }
 
         AddGraphStreams(args, p, filter.ToString(), "v", joinMusic ? "[a]" : audioStart.ToString(CultureInfo.InvariantCulture) + ":a");
-        if (skip > TimeSpan.FromMilliseconds(40))
+        var skipped = skip > TimeSpan.FromMilliseconds(40);
+        if (skipped)
         {
             args.Add("-ss");
             args.Add(Sec(skip));
         }
 
-        Output(args, p, tsOffset, audioFromGraph: joinMusic);
+        Output(args, p, tsOffset, audioFromGraph: joinMusic, padAudio: audio is not null, window: audio, windowShift: skipped ? skip : TimeSpan.Zero);
         return args;
     }
 
@@ -216,7 +218,8 @@ public static partial class FfmpegArgsBuilder
     public const double TrackFadeSeconds = 0.6;
 
     /// <summary>The audio half of the graph: every piece resampled to 48 kHz stereo, levelled, concatenated and cut to the segment, ending in [a].</summary>
-    public static string WeatherAudioGraph(WeatherSegment seg, int firstInput)
+    /// <param name="tail">Filters to add at the very end (an audio window's atrim), or null.</param>
+    public static string WeatherAudioGraph(WeatherSegment seg, int firstInput, string? tail = null)
     {
         var sb = new StringBuilder();
         var volume = (Math.Clamp(seg.VolumePercent, 20, 150) / 100.0).ToString("0.00", CultureInfo.InvariantCulture);
@@ -243,7 +246,7 @@ public static partial class FfmpegArgsBuilder
         }
 
         var inputs = string.Concat(Enumerable.Range(0, seg.Audio.Count).Select(i => "[a" + i + "]"));
-        sb.Append(CultureInfo.InvariantCulture, $"{inputs}concat=n={seg.Audio.Count}:v=0:a=1[ac];[ac]apad,atrim=0:{N(seg.TotalSeconds)},asetpts=N/SR/TB[a]");
+        sb.Append(CultureInfo.InvariantCulture, $"{inputs}concat=n={seg.Audio.Count}:v=0:a=1[ac];[ac]apad,atrim=0:{N(seg.TotalSeconds)},asetpts=N/SR/TB{(tail is null ? string.Empty : "," + tail)}[a]");
         return sb.ToString();
     }
 

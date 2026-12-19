@@ -6127,6 +6127,12 @@
     } else if (!e.ProcessRunning) {
       badge('between programs', 'off', '');
     }
+    if (e.AvDriftMs !== null && e.AvDriftMs !== undefined && e.AvJoins > 0) {
+      const drift = Number(e.AvDriftMs);
+      const off = Math.abs(drift) >= 60;
+      badge(e.AvSlips ? 'A/V ' + (drift >= 0 ? '+' : '') + drift.toFixed(0) + ' ms' : 'A/V ✓', off ? 'warn' : e.AvSlips ? '' : 'on',
+        'Audio continuity across ' + e.AvJoins + ' program change(s) this session: ' + (e.AvSlips ? e.AvSlips + ' gap(s) or overlap(s); a player that plays the sound continuously is now ' + Math.abs(drift).toFixed(0) + ' ms ' + (drift >= 0 ? 'late' : 'early') + (e.AvLastIssue ? '. Last: ' + e.AvLastIssue : '') : 'no gaps or overlaps'));
+    }
     cell.appendChild(badges);
     return cell;
   }

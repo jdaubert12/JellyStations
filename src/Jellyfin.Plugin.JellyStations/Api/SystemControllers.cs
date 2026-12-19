@@ -247,6 +247,10 @@ public sealed class StatusController : ControllerBase
             SecondsSinceOutput = snapshot.SecondsSinceOutput,
             Warnings = snapshot.Warnings,
             LastWarning = snapshot.LastWarning,
+            AvDriftMs = snapshot.AvSync?.DriftMs,
+            AvJoins = snapshot.AvSync?.Joins ?? 0,
+            AvSlips = (snapshot.AvSync?.Overlaps ?? 0) + (snapshot.AvSync?.Gaps ?? 0),
+            AvLastIssue = snapshot.AvSync?.LastIssue,
             State = verdict.State,
             Problems = verdict.Problems.ToList()
         };

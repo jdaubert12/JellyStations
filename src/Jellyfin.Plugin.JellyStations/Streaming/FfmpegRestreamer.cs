@@ -82,6 +82,9 @@ public sealed class FfmpegRestreamer : IDisposable
     private bool _hardwareDecodeSupported = true;
     private bool _tonemapSupported = true;
     private double _tsOffsetFloorSeconds;
+    /// <summary>Where the sound of the run on the air ends, in channel samples (48 kHz), or -1: the next run's sound starts there.</summary>
+    private long _audioEnd = -1;
+    private readonly AvSyncMonitor _avSync;
     private Task<WarmStart?>? _warmTask;
     private bool _musicMixSupported = true;
     private string? _onAirMixPath;
@@ -113,6 +116,7 @@ public sealed class FfmpegRestreamer : IDisposable
         Library.InterlaceCheckService? interlace = null)
     {
         _interlace = interlace;
+        _avSync = new AvSyncMonitor(OnAvSyncIssue);
         _subtitles = subtitles;
         _problems = problems;
         _weather = weather;
@@ -177,7 +181,8 @@ public sealed class FfmpegRestreamer : IDisposable
             MinAheadSeconds = pacer?.MinMargin?.TotalSeconds,
             SecondsSinceOutput = running && lastOutput > 0 ? (DateTime.UtcNow - new DateTime(lastOutput, DateTimeKind.Utc)).TotalSeconds : null,
             Warnings = telemetry?.Warnings ?? 0,
-            LastWarning = telemetry?.LastWarning
+            LastWarning = telemetry?.LastWarning,
+            AvSync = _avSync.Snapshot()
         };
     }
 
@@ -358,6 +363,8 @@ public sealed class FfmpegRestreamer : IDisposable
 
         public required List<string> Args { get; init; }
 
+        public required FfmpegArgsBuilder.AudioWindow Audio { get; init; }
+
         public required EncodingProfile Profile { get; init; }
 
         public FfmpegArgsBuilder.LogoOverlayInput? Overlay { get; init; }
@@ -388,6 +395,9 @@ public sealed class FfmpegRestreamer : IDisposable
         public ProgramLaunch? Program { get; init; }
 
         public WeatherSegment? Weather { get; init; }
+
+        /// <summary>The weather segment's audio window, planned with it.</summary>
+        public FfmpegArgsBuilder.AudioWindow? WeatherAudio { get; init; }
 
         public required ScheduleEntry Entry { get; init; }
 
@@ -459,7 +469,8 @@ public sealed class FfmpegRestreamer : IDisposable
         // A file flagged progressive whose picture carries fields all the same (found by the background check)
         // is deinterlaced like a flagged one, with the field order the check saw.
         var foundFields = profile.DeinterlacesByFile ? _interlace?.FoundFieldOrder(part.Part) : null;
-        var args = FfmpegArgsBuilder.ForSource(part.Part.Path, part.Part.HasAudio, part.Part.AudioStreamIndex, transfer, part.Seek, length, tsOffset, profile, overlay, part.Part.VideoCodec, upNext, subtitles, part.Part.IsInterlaced || foundFields is not null, foundFields);
+        var audio = PlanAudio(tsOffset, length);
+        var args = FfmpegArgsBuilder.ForSource(part.Part.Path, part.Part.HasAudio, part.Part.AudioStreamIndex, transfer, part.Seek, length, tsOffset, profile, overlay, part.Part.VideoCodec, upNext, subtitles, part.Part.IsInterlaced || foundFields is not null, foundFields, audio);
         PrepareNextSubtitles(entry, ct);
         if (profile.DeinterlacesByFile && _interlace is not null && NextProgramAfter(entry)?.Item is { } upcoming)
         {
@@ -476,6 +487,7 @@ public sealed class FfmpegRestreamer : IDisposable
             Cut = cut,
             TsOffset = tsOffset,
             Args = args,
+            Audio = audio,
             Profile = profile,
             Telemetry = new SegmentTelemetry(item.DisplayTitle, isSlate: false, profile.HardwareDecode, profile.VideoEncoder, tonemap, part.Part.IsHdr, overlay is not null)
             {
@@ -519,6 +531,7 @@ public sealed class FfmpegRestreamer : IDisposable
         _logger.LogDebug("JellyStations ffmpeg {Args}", FfmpegArgsBuilder.ToLogString(launch.Args));
         launch.Telemetry.MarkOnAir();
         _telemetry = launch.Telemetry;
+        OnAirAudio(launch.Audio);
         _lastStderr = launch.LastStderr;
 
         var next = new WarmPlan(launch.SegmentEnd - WarmLead, launch.SegmentEnd, launch.TsOffset + launch.Length);
@@ -748,14 +761,15 @@ public sealed class FfmpegRestreamer : IDisposable
             return null;
         }
 
-        var args = FfmpegArgsBuilder.ForWeather(segment, plan.TsOffset, profile);
+        var audio = PlanAudio(plan.TsOffset, TimeSpan.FromSeconds(segment.TotalSeconds));
+        var args = FfmpegArgsBuilder.ForWeather(segment, plan.TsOffset, profile, audio: audio);
         _logger.LogDebug("JellyStations ffmpeg {Args}", FfmpegArgsBuilder.ToLogString(args));
         var trace = new RunTrace { Telemetry = new SegmentTelemetry(segment.Title, isSlate: false, string.Empty, profile.VideoEncoder, toneMapping: false, sourceIsHdr: false, overlay: false) };
         var proc = ProcessRunner.Start(_ffmpegPath, args, line => OnRunStderr(line, trace));
         var feed = new PrerollReader(proc.Stdout);
         feed.Start(PrerollSpan, PrerollMaxBytes, ct);
         _logger.LogInformation("JellyStations [{Station}]: warming up the next weather segment to follow at {Boundary:HH:mm:ss} UTC", _stationName, plan.BoundaryUtc);
-        return new WarmStart { Weather = segment, Entry = entry, StartUtc = plan.BoundaryUtc, TsOffset = plan.TsOffset, Trace = trace, Process = proc, Feed = feed };
+        return new WarmStart { Weather = segment, WeatherAudio = audio, Entry = entry, StartUtc = plan.BoundaryUtc, TsOffset = plan.TsOffset, Trace = trace, Process = proc, Feed = feed };
     }
 
     /// <summary>The program part that starts at <paramref name="boundaryUtc"/>, or null when no playable program part does.</summary>
@@ -1103,9 +1117,12 @@ public sealed class FfmpegRestreamer : IDisposable
         var now = DateTime.UtcNow;
         var showText = _settings.ShowTextOnSlate && _slateTextSupported;
         var logo = _settings.ShowLogoOnSlate ? _logoPath() : null;
-        var args = FfmpegArgsBuilder.ForSlate(duration, NextTsOffset(), _profile, _settings.SlateBackgroundColor, showText ? text : null, logo);
+        var offset = NextTsOffset();
+        var audio = PlanAudio(offset, duration);
+        var args = FfmpegArgsBuilder.ForSlate(duration, offset, _profile, _settings.SlateBackgroundColor, showText ? text : null, logo, audio);
         _logger.LogInformation("JellyStations [{Station}]: slate for {Duration}", _stationName, duration.ToString(@"hh\:mm\:ss"));
         _telemetry = new SegmentTelemetry(text, isSlate: true, string.Empty, _profile.VideoEncoder, toneMapping: false, sourceIsHdr: false, overlay: logo is not null);
+        OnAirAudio(audio);
 
         var started = DateTime.UtcNow;
         var code = await RunProcessAsync(args, (hardEnd ?? now + duration) + HardKillGrace, ct).ConfigureAwait(false);
@@ -1116,7 +1133,11 @@ public sealed class FfmpegRestreamer : IDisposable
                 // drawtext/overlay may be unavailable in this ffmpeg build; fall back to a plain card.
                 _slateTextSupported = false;
                 _logger.LogWarning("JellyStations [{Station}]: slate with text/logo failed (exit {Code}); falling back to plain slate", _stationName, code);
-                var plain = FfmpegArgsBuilder.ForSlate(duration - (DateTime.UtcNow - started), NextTsOffset(), _profile, _settings.SlateBackgroundColor, null, null);
+                var plainOffset = NextTsOffset();
+                var plainLength = duration - (DateTime.UtcNow - started);
+                var plainAudio = PlanAudio(plainOffset, plainLength);
+                var plain = FfmpegArgsBuilder.ForSlate(plainLength, plainOffset, _profile, _settings.SlateBackgroundColor, null, null, plainAudio);
+                OnAirAudio(plainAudio);
                 code = await RunProcessAsync(plain, (hardEnd ?? now + duration) + HardKillGrace, ct).ConfigureAwait(false);
             }
 
@@ -1139,6 +1160,7 @@ public sealed class FfmpegRestreamer : IDisposable
         WeatherSegment segment;
         RunTrace trace;
         TimeSpan weatherOffset;
+        FfmpegArgsBuilder.AudioWindow? weatherAudio;
         var skip = TimeSpan.Zero;
         List<string>? args = null;
         if (warm is not null)
@@ -1146,6 +1168,7 @@ public sealed class FfmpegRestreamer : IDisposable
             segment = warm.Weather!;
             trace = warm.Trace;
             weatherOffset = warm.TsOffset;
+            weatherAudio = warm.WeatherAudio;
         }
         else
         {
@@ -1180,7 +1203,8 @@ public sealed class FfmpegRestreamer : IDisposable
             var most = TimeSpan.FromSeconds(segment.TotalSeconds) - MinSegment;
             skip = skip < TimeSpan.Zero ? TimeSpan.Zero : skip > most ? (most > TimeSpan.Zero ? most : TimeSpan.Zero) : skip;
             weatherOffset = NextTsOffset();
-            args = FfmpegArgsBuilder.ForWeather(segment, weatherOffset, profile, skip);
+            weatherAudio = PlanAudio(weatherOffset, TimeSpan.FromSeconds(segment.TotalSeconds) - (skip > TimeSpan.FromMilliseconds(40) ? skip : TimeSpan.Zero));
+            args = FfmpegArgsBuilder.ForWeather(segment, weatherOffset, profile, skip, weatherAudio);
             trace = new RunTrace { Telemetry = new SegmentTelemetry(segment.Title, isSlate: false, string.Empty, profile.VideoEncoder, toneMapping: false, sourceIsHdr: false, overlay: false) };
         }
 
@@ -1203,6 +1227,7 @@ public sealed class FfmpegRestreamer : IDisposable
         _telemetry = trace.Telemetry;
         _lastStderr = trace.LastStderr;
         _onAirMixPath = segment.MixedAudioPath;
+        OnAirAudio(weatherAudio);
 
         var started = DateTime.UtcNow;
         var next = new WarmPlan(segment.EndUtc - WarmLead, segment.EndUtc, weatherOffset + TimeSpan.FromSeconds(segment.TotalSeconds) - skip);
@@ -1436,6 +1461,20 @@ public sealed class FfmpegRestreamer : IDisposable
         }
     }
 
+    /// <summary>The audio window of a run at <paramref name="tsOffset"/>, carrying on from where the sound on the air ends.</summary>
+    private FfmpegArgsBuilder.AudioWindow PlanAudio(TimeSpan tsOffset, TimeSpan length)
+    {
+        var end = Interlocked.Read(ref _audioEnd);
+        return FfmpegArgsBuilder.AudioWindow.Plan(end < 0 ? null : end, tsOffset, length);
+    }
+
+    /// <summary>A run goes on the air: the next run's sound is planned from where this one's ends.</summary>
+    private void OnAirAudio(FfmpegArgsBuilder.AudioWindow? audio)
+    {
+        Interlocked.Exchange(ref _audioEnd, audio?.EndAbsolute ?? -1);
+        _avSync.BeginRun(_telemetry?.Title ?? "?");
+    }
+
     /// <summary>Timestamp offset for the next segment: wall-clock based, but never behind what was already sent.</summary>
     private TimeSpan NextTsOffset()
     {
@@ -1450,6 +1489,7 @@ public sealed class FfmpegRestreamer : IDisposable
             await foreach (var chunk in feed.ReadAllAsync(ct).ConfigureAwait(false))
             {
                 await pacer.PaceAsync(chunk, ct).ConfigureAwait(false);
+                _avSync.Observe(chunk.Span);
                 _buffer.Write(chunk.Span);
                 Volatile.Write(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
                 _firstBytes.TrySetResult();
@@ -1459,6 +1499,12 @@ public sealed class FfmpegRestreamer : IDisposable
         {
             // Pipe closed or cancelled.
         }
+    }
+
+    private void OnAvSyncIssue(string line)
+    {
+        Note("A/V: " + line);
+        _logger.LogWarning("JellyStations [{Station}]: A/V check: {Issue}", _stationName, line);
     }
 
     private void OnStderr(string line)

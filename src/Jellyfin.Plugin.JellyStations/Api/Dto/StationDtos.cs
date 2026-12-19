@@ -518,6 +518,17 @@ public sealed class EncoderStatusDto
 
     public string? LastWarning { get; set; }
 
+    /// <summary>How far sound would now be behind (positive) or ahead of the picture on a player that plays it continuously, from the output's timestamps this session.</summary>
+    public double? AvDriftMs { get; set; }
+
+    /// <summary>Program changes whose audio was checked for gaps and overlaps.</summary>
+    public int AvJoins { get; set; }
+
+    /// <summary>Audio gaps and overlaps found this session.</summary>
+    public int AvSlips { get; set; }
+
+    public string? AvLastIssue { get; set; }
+
     /// <summary>ok, warn or bad.</summary>
     public string State { get; set; } = "ok";
 
