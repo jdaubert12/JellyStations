@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$version = "1.43.1.0"
+$version = "1.43.2.0"
 $dll = Join-Path $root "src\Jellyfin.Plugin.JellyStations\bin\$Configuration\net10.0\Jellyfin.Plugin.JellyStations.dll"
 if (-not (Test-Path $dll)) { throw "Build first: $dll not found" }
 
@@ -27,7 +27,7 @@ $meta = @{
     version = $version
     targetAbi = "12.0.0.0"
     framework = "net10.0"
-    changelog = "Fixed: the sound could slowly fall behind the picture, a little more at every program change, on channels with many bumpers, slates or weather segments. Each program's sound now starts exactly where the last one's ended. New: the Status page checks sound against picture on every channel as it streams, with an A/V badge per session, a warning once they drift apart, and the program where it happened in the log."
+    changelog = "Fixed: on tuning in, the first program change could put the sound and picture about 50 ms out of step, because the first program's timestamps were shifted when the channel's clock started at zero. The channel clock now starts at 10 seconds."
     timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     status = "Active"
     autoUpdate = $true

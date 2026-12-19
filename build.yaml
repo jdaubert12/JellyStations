@@ -1,7 +1,7 @@
 ---
 name: "JellyStations"
 guid: "b7f3c1d2-5e8a-4f0b-9c6d-2a1e7f4b8d31"
-version: "1.43.1.0"
+version: "1.43.2.0"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 owner: "JD"
@@ -15,6 +15,7 @@ category: "LiveTV"
 artifacts:
   - "Jellyfin.Plugin.JellyStations.dll"
 changelog: >
+  1.43.2.0: Fixed: on tuning in, the first program change could put the sound and picture about 50 ms out of step, because the first program's timestamps were shifted when the channel's clock started at zero. The channel clock now starts at 10 seconds.
   1.43.1.0: Fixed: the sound could slowly fall behind the picture, a little more at every program change, on channels with many bumpers, slates or weather segments. Each program's sound now starts exactly where the last one's ended. New: the Status page checks sound against picture on every channel as it streams, with an A/V badge per session, a warning once they drift apart, and the program where it happened in the log.
   1.43.0.0: Weather radar: ice. The forecast radar now shows rain, snow and ice (freezing rain, sleet or a wintry mix) from NOAA's HRRR model, and the live radar paints ice in pink where the radar sees rain and HRRR says it is freezing. Both legends have rain, snow and ice bars. Fixed: the forecast radar could find no run and show nothing when the Iowa Mesonet fell several hours behind; it now looks back eight hours.
   1.42.0.0: Weather radar: snow now looks different from rain. On the live US radar each echo is painted as rain (greens) or snow (blues) from NOAA's precipitation type, with a rain bar and a snow bar in the legend. Light rain is green instead of the pale blue that looked like snow, the forecast radar drops a faint grey-blue haze, and coastlines and state and country borders are drawn over the radar so the land shows under a wide band of rain or snow.
