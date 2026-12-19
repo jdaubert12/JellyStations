@@ -1,7 +1,7 @@
 ---
 name: "JellyStations"
 guid: "b7f3c1d2-5e8a-4f0b-9c6d-2a1e7f4b8d31"
-version: "1.43.2.0"
+version: "1.44.0.0"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 owner: "JD"
@@ -15,6 +15,7 @@ category: "LiveTV"
 artifacts:
   - "Jellyfin.Plugin.JellyStations.dll"
 changelog: >
+  1.44.0.0: New: an optional 'Now playing' card. Under the Up next card settings (plugin-wide or per station), tick 'Also show a Now playing card when each program starts' and the same card names the program that has just begun, a set number of seconds after its start (0-120, default 5), in the same corner and style. It follows the program's own clock, so a viewer who tunes in a little late still sees it, and on programs too short to keep it clear of the Up next card only the Up next card shows. Off by default. Contributed by svicino.
   1.43.2.0: Fixed: on tuning in, the first program change could put the sound and picture about 50 ms out of step, because the first program's timestamps were shifted when the channel's clock started at zero. The channel clock now starts at 10 seconds.
   1.43.1.0: Fixed: the sound could slowly fall behind the picture, a little more at every program change, on channels with many bumpers, slates or weather segments. Each program's sound now starts exactly where the last one's ended. New: the Status page checks sound against picture on every channel as it streams, with an A/V badge per session, a warning once they drift apart, and the program where it happened in the log.
   1.43.0.0: Weather radar: ice. The forecast radar now shows rain, snow and ice (freezing rain, sleet or a wintry mix) from NOAA's HRRR model, and the live radar paints ice in pink where the radar sees rain and HRRR says it is freezing. Both legends have rain, snow and ice bars. Fixed: the forecast radar could find no run and show nothing when the Iowa Mesonet fell several hours behind; it now looks back eight hours.

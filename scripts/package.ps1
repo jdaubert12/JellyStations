@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$version = "1.43.2.0"
+$version = "1.44.0.0"
 $dll = Join-Path $root "src\Jellyfin.Plugin.JellyStations\bin\$Configuration\net10.0\Jellyfin.Plugin.JellyStations.dll"
 if (-not (Test-Path $dll)) { throw "Build first: $dll not found" }
 
@@ -27,7 +27,7 @@ $meta = @{
     version = $version
     targetAbi = "12.0.0.0"
     framework = "net10.0"
-    changelog = "Fixed: on tuning in, the first program change could put the sound and picture about 50 ms out of step, because the first program's timestamps were shifted when the channel's clock started at zero. The channel clock now starts at 10 seconds."
+    changelog = "New: an optional 'Now playing' card. Under the Up next card settings (plugin-wide or per station), tick 'Also show a Now playing card when each program starts' and the same card names the program that has just begun, a set number of seconds after its start (0-120, default 5), in the same corner and style. It follows the program's own clock, so a viewer who tunes in a little late still sees it, and on programs too short to keep it clear of the Up next card only the Up next card shows. Off by default. Contributed by svicino."
     timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     status = "Active"
     autoUpdate = $true

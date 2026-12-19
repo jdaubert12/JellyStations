@@ -348,7 +348,7 @@ order; together they turn a station into a broadcast.
    (`UpNextCard.Window`; multi-part items only on the last part or when cut). Falls back to a card
    without artwork, then disables the card for the session, each with a station fault. Unit tests
    cover the lookup, window, times, layout and both ffmpeg argument lists.
-   Optional "Now playing" card (`ShowAtStart`, `StartDelaySeconds` 0-120, default off/5 s): the same card for the
+   **Optional "Now playing" card — DONE 2026-12-19 (1.44.0.0, PR #1 by svicino).** (`ShowAtStart`, `StartDelaySeconds` 0-120, default off/5 s): the same card for the
    program that just began, rendered as a second PNG (`<start>-now.png`) and drawn by its own timed overlay with
    its own fade filter name (`colorchannelmixer@fadenow`, since sendcmd reaches every filter of a name).
    `UpNextCard.StartWindow` places it on the schedule's clock (segment start minus program start), draws the rest
