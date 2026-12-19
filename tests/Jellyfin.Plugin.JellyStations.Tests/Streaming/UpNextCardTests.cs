@@ -66,6 +66,56 @@ public class UpNextCardTests
         Assert.Equal(new[] { (900.0, 910.0) }, UpNextCard.Windows(TimeSpan.FromSeconds(1200), c));
     }
 
+    [Fact]
+    public void StartWindow_OffByDefault()
+    {
+        Assert.Null(UpNextCard.StartWindow(TimeSpan.Zero, TimeSpan.FromSeconds(600), new UpNextCardConfig()));
+    }
+
+    [Fact]
+    public void StartWindow_SitsTheDelayAfterTheProgramStarts()
+    {
+        var c = new UpNextCardConfig { ShowAtStart = true, StartDelaySeconds = 5, ShowSeconds = 10 };
+        Assert.Equal((5.0, 15.0), UpNextCard.StartWindow(TimeSpan.Zero, TimeSpan.FromSeconds(600), c));
+
+        var atOnce = new UpNextCardConfig { ShowAtStart = true, StartDelaySeconds = 0, ShowSeconds = 8 };
+        Assert.Equal((0.0, 8.0), UpNextCard.StartWindow(TimeSpan.Zero, TimeSpan.FromSeconds(600), atOnce));
+    }
+
+    [Fact]
+    public void StartWindow_GoesByTheProgramsClock_WhenTheSegmentStartsPartWayIn()
+    {
+        var c = new UpNextCardConfig { ShowAtStart = true, StartDelaySeconds = 30, ShowSeconds = 10 };
+
+        // Tuned in 12 s after the start: the card still comes at 30 s into the program, 18 s into the stream.
+        Assert.Equal((18.0, 28.0), UpNextCard.StartWindow(TimeSpan.FromSeconds(12), TimeSpan.FromSeconds(600), c));
+
+        // Tuned in during the showing: the rest of it, when a few seconds are left.
+        Assert.Equal((0.0, 5.5), UpNextCard.StartWindow(TimeSpan.FromSeconds(34.5), TimeSpan.FromSeconds(600), c));
+        Assert.Null(UpNextCard.StartWindow(TimeSpan.FromSeconds(38), TimeSpan.FromSeconds(600), c));
+
+        // Tuned in after it, or a later part of a multi-part item: no card.
+        Assert.Null(UpNextCard.StartWindow(TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(600), c));
+    }
+
+    [Fact]
+    public void StartWindow_GivesWayToTheEndCard_OnShortPrograms()
+    {
+        var c = new UpNextCardConfig { ShowAtStart = true, StartDelaySeconds = 5, ShowSeconds = 10, LeadTimesSeconds = new List<int> { 30 } };
+
+        // A 60 s program: the end card shows at 30-40 s, well clear of the start card at 5-15 s.
+        var roomy = UpNextCard.Windows(TimeSpan.FromSeconds(60), c);
+        Assert.Equal((5.0, 15.0), UpNextCard.StartWindow(TimeSpan.Zero, TimeSpan.FromSeconds(60), c, roomy));
+
+        // A 45 s program: the end card at 15 s would follow straight on, so only the end card shows.
+        var tight = UpNextCard.Windows(TimeSpan.FromSeconds(45), c);
+        Assert.Equal(new[] { (15.0, 25.0) }, tight);
+        Assert.Null(UpNextCard.StartWindow(TimeSpan.Zero, TimeSpan.FromSeconds(45), c, tight));
+
+        // A segment too short to hold the start card at all.
+        Assert.Null(UpNextCard.StartWindow(TimeSpan.Zero, TimeSpan.FromSeconds(12), c));
+    }
+
     [Theory]
     [InlineData(20, 0, 21, 30, false, "8:00 – 9:30 PM")]
     [InlineData(23, 30, 25, 0, false, "11:30 PM – 1:00 AM")]
@@ -115,6 +165,18 @@ public class UpNextCardTests
     }
 
     [Fact]
+    public void Spec_NowPlaying_NamesTheProgramThatJustStarted()
+    {
+        var c = new UpNextCardConfig();
+        var spec = UpNextCard.Spec(Entry(EntryKind.Program, Episode(), 60, 30), c, TimeZoneInfo.Utc, Hd, nowPlaying: true);
+        Assert.Equal("NOW PLAYING", spec.Label);
+        Assert.Equal("Frasier", spec.Title);
+        Assert.Equal("S1 E1 · The Good Son", spec.Subtitle);
+        Assert.Equal("1:00 – 1:30 AM", spec.Times);
+        Assert.Equal(UpNextCard.Spec(Entry(EntryKind.Program, Episode(), 60, 30), c, TimeZoneInfo.Utc, Hd) with { Label = "NOW PLAYING" }, spec);
+    }
+
+    [Fact]
     public void Fit_CutsLongLinesWithAnEllipsis()
     {
         Assert.Equal("Short", UpNextCard.Fit("Short", 400, 30));
@@ -139,6 +201,33 @@ public class UpNextCardTests
         Assert.Equal(LogoCorner.BottomRight, c.Corner);
         Assert.Equal(UpNextCardAnimation.Fade, c.Animation);
         Assert.Equal(UpNextCardAnimation.Fade, new UpNextCardConfig().Animation);
+    }
+
+    [Fact]
+    public void Normalize_ClampsTheStartDelay_AndTheStartCardStaysOffByDefault()
+    {
+        var plain = new UpNextCardConfig();
+        plain.Normalize();
+        Assert.False(plain.ShowAtStart);
+        Assert.Equal(5, plain.StartDelaySeconds);
+
+        var late = new UpNextCardConfig { ShowAtStart = true, StartDelaySeconds = 999 };
+        late.Normalize();
+        Assert.True(late.ShowAtStart);
+        Assert.Equal(120, late.StartDelaySeconds);
+
+        var early = new UpNextCardConfig { StartDelaySeconds = -4 };
+        early.Normalize();
+        Assert.Equal(0, early.StartDelaySeconds);
+    }
+
+    [Fact]
+    public void SavedConfigWithoutTheNewFields_KeepsTheStartCardOff()
+    {
+        var c = System.Text.Json.JsonSerializer.Deserialize<UpNextCardConfig>("{\"Enabled\":true,\"LeadTimesSeconds\":[60]}")!;
+        Assert.True(c.Enabled);
+        Assert.False(c.ShowAtStart);
+        Assert.Equal(UpNextCardConfig.DefaultStartDelaySeconds, c.StartDelaySeconds);
     }
 
     [Fact]

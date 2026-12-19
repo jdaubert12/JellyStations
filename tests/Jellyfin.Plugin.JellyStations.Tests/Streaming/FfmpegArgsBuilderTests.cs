@@ -352,6 +352,38 @@ public class FfmpegArgsBuilderTests
     }
 
     [Fact]
+    public void WithNowPlayingCard_DrawsItOnItsOwnTimedOverlay()
+    {
+        var now = new FfmpegArgsBuilder.UpNextCardInput("/data/cards/c-now.png", LogoCorner.BottomRight, 5, 15) { Animation = UpNextCardAnimation.None };
+        var args = FfmpegArgsBuilder.ForFile(Item(), TimeSpan.Zero, null, TimeSpan.Zero, Profile, nowPlaying: now);
+
+        Assert.Equal("/data/cards/c-now.png", args[args.LastIndexOf("-i") + 1]);
+        var graph = ValueAfter(args, "-filter_complex");
+        Assert.StartsWith("[0:v]" + PlainChain + "[base];[1:v]format=rgba[nowcard];[base][nowcard]overlay=W-w-20:H-h-20:format=yuv420:enable='between(t,5,15)'[v]", graph, StringComparison.Ordinal);
+        Assert.Equal("[v]", ValueAfter(args, "-map"));
+    }
+
+    [Fact]
+    public void WithLogoAndBothCards_EachCardHasItsInputOverlayAndFade()
+    {
+        var logo = new FfmpegArgsBuilder.LogoOverlayInput("/data/logo.png", LogoCorner.TopRight, 70, 8);
+        var card = new FfmpegArgsBuilder.UpNextCardInput("/data/cards/c.png", LogoCorner.BottomLeft, 570, 580) { Animation = UpNextCardAnimation.Fade };
+        var now = new FfmpegArgsBuilder.UpNextCardInput("/data/cards/c-now.png", LogoCorner.BottomLeft, 5, 15) { Animation = UpNextCardAnimation.Fade, FadeName = "fadenow" };
+        var args = FfmpegArgsBuilder.ForFile(Item(hasAudio: false), TimeSpan.Zero, null, TimeSpan.Zero, Profile, logo, card, nowPlaying: now);
+
+        // Inputs: 0 file, 1 silence, 2 logo, 3 up next card, 4 now playing card.
+        var inputs = args.Select((a, i) => (a, i)).Where(t => t.a == "-i").Select(t => args[t.i + 1]).ToList();
+        Assert.Equal(new[] { "/media/show.mkv", "anullsrc=r=48000:cl=stereo", "/data/logo.png", "/data/cards/c.png", "/data/cards/c-now.png" }, inputs);
+        var graph = ValueAfter(args, "-filter_complex");
+        Assert.Contains(";[4:v]format=rgba,loop=loop=-1:size=1:start=0,settb=1/30,setpts=N/(30*TB),trim=end=15,sendcmd=c='"
+            + "5-5.4 [expr] colorchannelmixer@fadenow aa TI, [leave] colorchannelmixer@fadenow aa 1;14.6-15 [expr] colorchannelmixer@fadenow aa 1-TI, [leave] colorchannelmixer@fadenow aa 0"
+            + "',colorchannelmixer@fadenow=aa=0[nowcard];[ov1][nowcard]overlay=20:H-h-20:format=yuv420:enable='between(t,5,15)'[ovnow]", graph, StringComparison.Ordinal);
+        Assert.Contains(";[3:v]format=rgba,loop=loop=-1:size=1:start=0,settb=1/30,setpts=N/(30*TB),trim=end=580,sendcmd=c='570-570.4 [expr] colorchannelmixer@fade aa TI,", graph, StringComparison.Ordinal);
+        Assert.EndsWith("colorchannelmixer@fade=aa=0[card];[ovnow][card]overlay=20:H-h-20:format=yuv420:enable='between(t,570,580)'[v]", graph, StringComparison.Ordinal);
+        Assert.DoesNotContain("colorchannelmixer@fade aa", now.FadeCommands, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void WithUpNextCard_VaapiEncoder_UploadsTheComposedFrame()
     {
         var card = new FfmpegArgsBuilder.UpNextCardInput("/data/cards/c.png", LogoCorner.TopLeft, 1, 2);

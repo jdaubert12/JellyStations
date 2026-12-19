@@ -21,6 +21,18 @@ public static class UpNextCard
     /// <summary>How far ahead the schedule is searched for the next program.</summary>
     public static readonly TimeSpan Lookahead = TimeSpan.FromHours(6);
 
+    /// <summary>The heading of the card shown before a program ends.</summary>
+    public const string UpNextLabel = "UP NEXT";
+
+    /// <summary>The heading of the card shown when a program starts.</summary>
+    public const string NowPlayingLabel = "NOW PLAYING";
+
+    /// <summary>The least of a "Now playing" showing worth drawing when the viewer tunes in part way through it.</summary>
+    public const double MinStartShowSeconds = 3;
+
+    /// <summary>The clear time kept between the "Now playing" card and the first "Up next" showing.</summary>
+    public const double StartCardGapSeconds = 2;
+
     /// <summary>
     /// The next program after <paramref name="afterUtc"/>: bumper clips and slates are skipped, as on the station row.
     /// Null when nothing playable follows within the lookahead.
@@ -56,10 +68,46 @@ public static class UpNextCard
         return windows;
     }
 
-    /// <summary>The card for <paramref name="next"/>, laid out for the profile's picture size.</summary>
-    public static UpNextCardSpec Spec(ScheduleEntry next, UpNextCardConfig c, TimeZoneInfo zone, EncodingProfile p)
+    /// <summary>
+    /// When the "Now playing" card shows, in seconds since the start of the ffmpeg segment: the configured delay
+    /// after the program starts, measured on the schedule's clock, so a viewer tuning in (or a segment starting part
+    /// way into the program, as later parts of a multi-part item do) sees it where it belongs or not at all. A
+    /// showing already under way is drawn for what is left of it when that is at least a few seconds. Null when
+    /// the card is off, the window has passed, it would run past the segment, or it would come within a couple
+    /// of seconds of an "Up next" showing (<paramref name="endWindows"/>): on a very short program the end card wins.
+    /// </summary>
+    /// <param name="intoProgram">How far into the program the segment starts: its start time minus the program's.</param>
+    public static (double From, double To)? StartWindow(TimeSpan intoProgram, TimeSpan segmentLength, UpNextCardConfig c, IReadOnlyList<(double From, double To)>? endWindows = null)
     {
-        var item = next.Item!;
+        if (!c.ShowAtStart)
+        {
+            return null;
+        }
+
+        var delay = Math.Clamp(c.StartDelaySeconds, 0, UpNextCardConfig.MaxStartDelaySeconds);
+        var show = Math.Clamp(c.ShowSeconds, 3, 60);
+        var to = delay + show - intoProgram.TotalSeconds;
+        var from = Math.Max(0, delay - intoProgram.TotalSeconds);
+        if (to - from < MinStartShowSeconds || to > segmentLength.TotalSeconds)
+        {
+            return null;
+        }
+
+        if (endWindows is not null && endWindows.Any(w => w.From < to + StartCardGapSeconds))
+        {
+            return null;
+        }
+
+        return (Math.Round(from, 3), Math.Round(to, 3));
+    }
+
+    /// <summary>
+    /// The card for <paramref name="program"/>, laid out for the profile's picture size: the program up next, or
+    /// with <paramref name="nowPlaying"/> the one that has just started.
+    /// </summary>
+    public static UpNextCardSpec Spec(ScheduleEntry program, UpNextCardConfig c, TimeZoneInfo zone, EncodingProfile p, bool nowPlaying = false)
+    {
+        var item = program.Item!;
         var height = Math.Max(24, p.Height * Math.Clamp(c.HeightPercent, 8, 30) / 100);
         var width = Math.Min(p.Width * 45 / 100, height * 42 / 10);
         var thumbnail = c.ShowThumbnail && !string.IsNullOrEmpty(item.PrimaryImagePath) && File.Exists(item.PrimaryImagePath) ? item.PrimaryImagePath : null;
@@ -87,10 +135,10 @@ public static class UpNextCard
         }
 
         return new UpNextCardSpec(
-            "UP NEXT",
+            nowPlaying ? NowPlayingLabel : UpNextLabel,
             Fit(item.Title, textWidth, TitleSize(height)),
             subtitle is null ? null : Fit(subtitle, textWidth, SmallSize(height)),
-            c.ShowTimes ? TimeRange(next.StartUtc, next.EndUtc, zone, c.TwentyFourHourClock) : null,
+            c.ShowTimes ? TimeRange(program.StartUtc, program.EndUtc, zone, c.TwentyFourHourClock) : null,
             thumbnail,
             width,
             height,
