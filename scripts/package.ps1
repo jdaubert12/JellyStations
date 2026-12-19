@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$version = "1.43.0.0"
+$version = "1.43.1.0"
 $dll = Join-Path $root "src\Jellyfin.Plugin.JellyStations\bin\$Configuration\net10.0\Jellyfin.Plugin.JellyStations.dll"
 if (-not (Test-Path $dll)) { throw "Build first: $dll not found" }
 
@@ -27,7 +27,7 @@ $meta = @{
     version = $version
     targetAbi = "12.0.0.0"
     framework = "net10.0"
-    changelog = "Weather radar: ice. The forecast radar now shows rain, snow and ice (freezing rain, sleet or a wintry mix) from NOAA's HRRR model, and the live radar paints ice in pink where the radar sees rain and HRRR says it is freezing. Both legends have rain, snow and ice bars. Fixed: the forecast radar could find no run and show nothing when the Iowa Mesonet fell several hours behind; it now looks back eight hours."
+    changelog = "Fixed: the sound could slowly fall behind the picture, a little more at every program change, on channels with many bumpers, slates or weather segments. Each program''s sound now starts exactly where the last one''s ended. New: the Status page checks sound against picture on every channel as it streams, with an A/V badge per session, a warning once they drift apart, and the program where it happened in the log."
     timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     status = "Active"
     autoUpdate = $true
