@@ -9,6 +9,14 @@
         "imageUrl":  "",
         "versions":  [
                          {
+                             "version":  "1.44.0.0",
+                             "changelog":  "New: an optional \u0027Now playing\u0027 card. Under the Up next card settings (plugin-wide or per station), tick \u0027Also show a Now playing card when each program starts\u0027 and the same card names the program that has just begun, a set number of seconds after its start (0-120, default 5), in the same corner and style. It follows the program\u0027s own clock, so a viewer who tunes in a little late still sees it, and on programs too short to keep it clear of the Up next card only the Up next card shows. Off by default. Contributed by svicino.",
+                             "targetAbi":  "12.0.0.0",
+                             "sourceUrl":  "https://github.com/jdaubert12/JellyStations/releases/download/v1.44.0.0/JellyStations_1.44.0.0.zip",
+                             "checksum":  "b4f2c567e461a53b222b31822265a4f1",
+                             "timestamp":  "2026-12-19T22:32:55Z"
+                         },
+                         {
                              "version":  "1.43.2.0",
                              "changelog":  "Fixed: on tuning in, the first program change could put the sound and picture about 50 ms out of step, because the first program\u0027s timestamps were shifted when the channel\u0027s clock started at zero. The channel clock now starts at 10 seconds.",
                              "targetAbi":  "12.0.0.0",
