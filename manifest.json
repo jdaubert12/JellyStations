@@ -10,11 +10,11 @@
         "versions":  [
                          {
                              "version":  "1.43.1.0",
-                             "changelog":  "Fixed: the sound could slowly fall behind the picture, a little more at every program change, on channels with many bumpers, slates or weather segments. Each program\u0027\u0027s sound now starts exactly where the last one\u0027\u0027s ended. New: the Status page checks sound against picture on every channel as it streams, with an A/V badge per session, a warning once they drift apart, and the program where it happened in the log.",
+                             "changelog":  "Fixed: the sound could slowly fall behind the picture, a little more at every program change, on channels with many bumpers, slates or weather segments. Each program\u0027s sound now starts exactly where the last one\u0027s ended. New: the Status page checks sound against picture on every channel as it streams, with an A/V badge per session, a warning once they drift apart, and the program where it happened in the log.",
                              "targetAbi":  "12.0.0.0",
                              "sourceUrl":  "https://github.com/jdaubert12/JellyStations/releases/download/v1.43.1.0/JellyStations_1.43.1.0.zip",
-                             "checksum":  "2b1544bd7f8bf6971db436e13ffbbd58",
-                             "timestamp":  "2026-12-19T00:58:39Z"
+                             "checksum":  "19218cb49fdfc758a1ac5353862b00ca",
+                             "timestamp":  "2026-12-19T00:59:26Z"
                          },
                          {
                              "version":  "1.43.0.0",
